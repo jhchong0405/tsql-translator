@@ -1,0 +1,29 @@
+# The three test engines of the engine checks. Start them with run_engines.sh, which makes the passwords at run
+# time (tests/engines/env/compose.env, mode 600) and passes them here. Every port listens on 127.0.0.1 only.
+name: tsql-translator-engines
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_PASSWORD: ${TSQL_PG_PASSWORD:?start the engines with tests/engines/run_engines.sh}
+      PGDATA: /var/lib/postgresql/ci-data
+    tmpfs:
+      - /var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${TSQL_PG_PORT:-15432}:5432"
+  oracle:
+    image: gvenzl/oracle-xe:18.4.0-slim
+    platform: linux/amd64
+    environment:
+      ORACLE_PASSWORD: ${TSQL_ORA_PASSWORD:?start the engines with tests/engines/run_engines.sh}
+    ports:
+      - "127.0.0.1:${TSQL_ORA_PORT:-15210}:1521"
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-CU26-ubuntu-22.04
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${TSQL_MSSQL_PASSWORD:?start the engines with tests/engines/run_engines.sh}
+      MSSQL_COLLATION: SQL_Latin1_General_CP1_CI_AS
+    ports:
+      - "127.0.0.1:${TSQL_MSSQL_PORT:-14330}:1433"

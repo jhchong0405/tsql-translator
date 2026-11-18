@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tsql-translator"
+version = "0.2.0"
+description = "Translate one T-SQL statement to PostgreSQL 16 or Oracle 19c with the SQL Server result, or refuse it."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "licenses/*"]
+authors = [{ name = "JH Chong" }]
+requires-python = ">=3.10"
+# The translator subclasses the SQLGlot dialects and parser: exactly this version.
+dependencies = ["sqlglot==30.23.0"]
+keywords = ["t-sql", "sql server", "postgresql", "oracle", "sql translation", "sqlglot"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Database",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+engines = ["pytest>=8", "pymssql==2.4.5", "psycopg[binary]==3.3.6", "oracledb==26.0.1"]
+
+[project.scripts]
+tsql-translate = "tsql_translator.__main__:main"
+
+[tool.setuptools]
+packages = ["tsql_translator"]
+
+[tool.setuptools.package-data]
+tsql_translator = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

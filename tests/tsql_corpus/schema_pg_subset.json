@@ -1,0 +1,6820 @@
+{
+ "kind": "postgres",
+ "database": "probe_schemas",
+ "tables": [
+  {
+   "name": "Products",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "stock_package_destination_id",
+      "stock_move_line_id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "stock_package_destination_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": null
+    },
+    {
+     "name": "stock_move_line_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": null
+    }
+   ]
+  },
+  {
+   "name": "product_category",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "parent_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "complete_name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "parent_path",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_properties_definition",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "properties_definition",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_account_income_categ_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_account_expense_categ_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "removal_strategy_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "packaging_reserve_method",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_valuation",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_cost_method",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_journal",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_valuation_account_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_price_difference_account_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    }
+   ]
+  },
+  {
+   "name": "product_product",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_tmpl_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "default_code",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "barcode",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "combination_indices",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "standard_price",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "volume",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "weight",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "active",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "can_image_variant_1024_be_zoomed",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_favorite",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_in_selected_section_of_order",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "lot_properties_definition",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "properties_definition",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "product_template",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "U",
+     "columns": [
+      "example_damu_fi"
+     ]
+    },
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sequence",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "categ_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "uom_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "color",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "service_tracking",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "default_code",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "description",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "html",
+      "translate": "html_translate",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "description_purchase",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "description_sale",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_properties",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "properties",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "list_price",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "volume",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "weight",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sale_ok",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "purchase_ok",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "active",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "can_image_1024_be_zoomed",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "has_configurable_attributes",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_favorite",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_account_income_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_account_expense_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "sale_delay",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "lot_sequence_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "tracking",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "responsible_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_production",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_inventory",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "description_picking",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "description_pickingout",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "description_pickingin",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_storable",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "expiration_time",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "use_time",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "removal_time",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "alert_time",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "use_expiration_date",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "purchase_method",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "purchase_line_warn_msg",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_price_difference_account_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "lot_valuated",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_tax_classification_code",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "service_type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "expense_policy",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "invoice_policy",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sale_line_warn_msg",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_edi_classification_code",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "purchase_request",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "service_to_purchase",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "example_sor",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vup_malagat_bo",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rupa_koke_turu",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lopinezaz_vifobur_du",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_volizuf_mumir_lo",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lale_pata_ga",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_buziluzo_ninu_kesobid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kezu_fovo_du",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rare_sakupugi_me",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mefiv_fofal_pu",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_naso_boninek_fi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kubi_kivikofu_ro",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_damu_fi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pub_pi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vep_rotegi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pizu_reka",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fin_giro_guletu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": null
+    },
+    {
+     "name": "example_zifuvirem_faned",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bela_kezogosoporude",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lobem_bemu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_luvo_mene_me",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pel_nuro_pu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mise_nigikem",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gofe_nip_gibos",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zofe_liralatu_nisovobo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tufe_bire",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mazo_kudop_munasul",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_notu_kegitiro_vusuped",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bipuze_kuvenug",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sepugitif_lila",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lubobebed1",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_robikaneb2",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sitagasu_sivig_ba",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tez_vok",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_doba_kibuzuze_fimagu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tilo_fo_mosasa",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fabud_nato",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_natov_donugina",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nazef_farobifa",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nusoga_kiziv_gupu",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zorova_meg_mabi",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_reziga_mekim_kaka",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gozoko_sod_roga",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mimo_litufoza_sidu",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tege_temasomu_zo",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pofe_ne_tile",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vete_vu_ro",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_musugog_roves",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nidi_gabe_nakuk",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_dis_tezelititef_fog",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_voti_tizeg",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_votarud_bezos_vusisi",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_timikud_lonen_filid",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rimusin_foges_sineri",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vevapar_tarap_fekoka",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_naduneg_neket_vudigo",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_subuzoz_vemez_bilub",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_togomak_purap_monani",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_novopal_birob_zurufo",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_k2",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_r3",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_voketoberi",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fipeboze_bodotari",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fira_vupuzun",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tepa_givaz_nikevig",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vuvusuk_nuda_den",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_milomuf_zano_muz",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_del",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tikanu_tinut",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bor_fus_fav_fetan",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mekorop_nag",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lurefo_pe",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_minor_za",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_dareri_mo",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "country_of_origin",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "hs_code",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_givul_pini",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pekid_nerigi",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tised_taza",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fetomisi_peb_govig_zado",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bisuvefi_pep_suniv_pivizu",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tivufovu_vut_vivuk_fefu",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "project_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "project_template_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "task_template_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "client_data",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fepugeg_beli",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vo_rudutu",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kigareku_goli_li",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tap_data",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "res_country",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "U",
+     "columns": [
+      "code"
+     ]
+    },
+    {
+     "type": "U",
+     "columns": [
+      "name"
+     ]
+    },
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "address_view_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "currency_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "phone_code",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "code",
+     "type": "character varying(2)",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name_position",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "vat_label",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "address_format",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "state_required",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "zip_required",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "res_partner",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "parent_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "user_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "state_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "country_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "industry_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "color",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "commercial_partner_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "complete_name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "ref",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "lang",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "tz",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "vat",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_registry",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "website",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "function",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "street",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "street2",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "zip",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "city",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "email",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "phone",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "commercial_company_name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "properties",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "properties",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "barcode",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "comment",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "html",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_latitude",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_longitude",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "active",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "employee",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_company",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_share",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_group_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "message_bounce",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "email_normalized",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "signup_type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "phone_sanitized",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "specific_property_product_pricelist",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "invoice_template_pdf_report_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "supplier_rank",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "customer_rank",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "autopost_bills",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "credit_limit",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_account_payable_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_account_receivable_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_account_position_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_payment_term_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_supplier_payment_term_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "trust",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "ignore_abnormal_invoice_date",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "ignore_abnormal_invoice_amount",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "invoice_sending_method",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "invoice_edi_format_store",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_outbound_payment_method_line_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_inbound_payment_method_line_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_customer",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "property_stock_supplier",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "picking_warn_msg",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "website_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_published",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "global_location_number",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "peppol_endpoint",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "peppol_eas",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "manual_credit_currency_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "credit_policy",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "credit_currency",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "date_credit_limit",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_draft_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_open_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_unpaid_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_account_amount_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_account_amount_unpaid_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_draft_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_open_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_invoice_unpaid_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_account_amount_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_account_amount_unpaid_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "show_financial_risk_in_portal",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "buyer_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_purchase_currency_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "receipt_reminder_email",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "reminder_date_before_receipt",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "purchase_warn_msg",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sst_registration_number",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "ttx_registration_number",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "suggest_days",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "suggest_percent",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "suggest_based_on",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "group_rfq",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "group_on",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sale_warn_msg",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "property_delivery_carrier_id",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "is_pickup_location",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_edi_industrial_classification",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_tin_validation_state",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_identification_type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_identification_number",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "l10n_my_edi_malaysian_tin",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_sale_order_limit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_sale_order_include",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "factory_calendar_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "delay_calendar_type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kes_lero_ke",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_divosupa_vamisifu_ki",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sidaredu_piba_de",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_novopa_dotedeboromora_zu",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_duveko_busesi_ma",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_dopufa_vi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bu_rubo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sogamima_maradavu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bedenuda_mevi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kos_mi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tub1_kogo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pug1_verageb",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fif1_matil",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kav2_dosi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_ral2_madadop",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zak2_gelon",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_ze_fozizukevab",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sale_type",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "example_duv_sigom_lozuti_di",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vim_budul_suratu_panipa_mu",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lal_daraz_fanofi_volomatenukone_fe",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kevogege_mivusegul",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gifudeba_zodopader",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tuf_vubaf_romu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_big_nodirobu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bub_mikilufasub",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kor_savona_tapu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zov_kuliti_gitiza",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pad_pikebodepurobi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nut_zamiram_tupu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lig_zimodugimem",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vif_fesabori",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gus_dukose",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sud_bozifa_sedoto",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_far_sisaf_dupezonup_na",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "example_ve_gezabene_mofutone",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zeb_famu_sovi",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fet_tedoma_pepeg",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rogines",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_por_keg_livi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rinizuki_baradu_bumimu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lolimelo_fanuti_vopitug",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nezanasi_zafozo_pi",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kasagopi_bopete_ku",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tup_kivos_re",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fovogite_kozabuze_ko",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nit_lupaluze",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fuboto_zovazolo_zires",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_keburu_zogabod",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zizugek_sipig_guluvoz",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kogozup_livuzo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zarurer_gidid",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kabigub_mezonuki",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_medazi_gezom",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zuzonefo_romazabasekame_ko",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_na_kesim",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zuda_fufuz",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_razu_ruv",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_naso_boninek_fi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bapusi_dovugat_dedi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_koravavi_megosavo_pi",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": true
+     }
+    },
+    {
+     "name": "example_pikadipu_gatari_dotob",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kilutesi_zakasu_sokeneru",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "sale_order",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "campaign_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "source_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "medium_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "pending_email_template_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "journal_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_invoice_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "partner_shipping_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "fiscal_position_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "payment_term_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "preferred_payment_method_line_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "pricelist_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "currency_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "user_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "team_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "access_token",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "state",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "client_order_ref",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "origin",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "reference",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "signed_by",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "invoice_status",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "validity_date",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "note",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "html",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "currency_rate",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "amount_untaxed",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "amount_tax",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "amount_total",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "locked",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "require_signature",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "require_payment",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "commitment_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "date_order",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "signed_on",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "prepayment_percent",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "carrier_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "delivery_message",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "pickup_location_data",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "json",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "recompute_delivery_price",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "shipping_weight",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sale_order_template_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "incoterm",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "warehouse_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "incoterm_location",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "picking_policy",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "delivery_status",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "effective_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "type_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "customizable_pdf_form_fields",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "json",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "manual_delivery",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "project_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_ku_kodim",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_falifi_tekagek_pe",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gagid_gekanep",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_runigo_doza",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tivafofo_nagu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fol_vuzu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tubor_vamuti",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lavatorani_nerike",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bivag_kanire",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lomogub_fe_siga",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mo_sef",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pesoga_buge",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vunap_dukos",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fizagu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kaf",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nid",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_nirik_dukaf_vadagu_ta",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rakuvugonibe_me",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lemomudu_fo",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kasagopi_bopete_ku",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tazogele_zosi_robi_bi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fabi_kezebo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kedegel_zu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kunokopan_ta",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bufagoli_zegi",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_govina_bizokopum_zelu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fimireb_nolo",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pi_lofasumat",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_dufago_leronezo",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "json",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_robazog_bavelumuteb",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_moreso",
+     "type": "text",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mepofe_gesaku_gevuf",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_molupan_ritok_te",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_natupagep_nudu",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vamalofe_tizaz_ge",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_falukelad_vevefivubop_ba",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_tob",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zimedebov_la_fivun_viza",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gugu_kizen_ti",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kofudako_nosuvofi_su",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kopebo_dotiron_zu",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_ripefolo_pegasud",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_valuvofi_litosas_sile",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_sovetima_ravesug_pamul",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vofuvoti_vato",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "sale_order_line",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "order_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sequence",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "company_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "currency_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "order_partner_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "salesman_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_uom_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "linked_line_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "combo_item_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "state",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "display_type",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "virtual_id",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "linked_virtual_id",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_delivered_method",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "invoice_status",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "selection",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "analytic_distribution",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "json",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "extra_tax_data",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "json",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "text",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "text",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "product_uom_qty",
+     "type": "numeric",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_unit",
+     "type": "numeric",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "discount",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_subtotal",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_total",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_reduce_taxexcl",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_reduce_taxinc",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_delivered",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_invoiced",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_to_invoice",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "untaxed_amount_invoiced",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "untaxed_amount_to_invoice",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_downpayment",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_expense",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "collapse_prices",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "collapse_composition",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "technical_price_unit",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "price_tax",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "customer_lead",
+     "type": "double precision",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_delivery",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_partner_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "risk_amount",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "monetary",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_optional",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "warehouse_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "is_service",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "stock_reference_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_procured",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "qty_to_procure",
+     "type": "double precision",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "project_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "task_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bamigukef_vam",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_zosir_todi_de",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_bonaris_vokipude_fi",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_vasemag_sopo_da",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_mibanogos_li",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_logerotu_fuzo",
+     "type": "date",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "date",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_fad_fed_finibab",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_kebidal_fapizirav_zemaf",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_lazome_lag",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_pubifev_nubosuzug_fer",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_ral_mamel_va",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_gorosig_lesolikam_mik",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_rofarukus_kuko_meg",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "example_relaluged_difu",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  },
+  {
+   "name": "uom_uom",
+   "kind": "table",
+   "model": null,
+   "keys": [
+    {
+     "type": "P",
+     "columns": [
+      "id"
+     ]
+    }
+   ],
+   "columns": [
+    {
+     "name": "id",
+     "type": "integer",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "sequence",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "integer",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "relative_uom_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_uid",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "parent_path",
+     "type": "character varying",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "name",
+     "type": "jsonb",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "char",
+      "translate": "standard",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "relative_factor",
+     "type": "numeric",
+     "kind": null,
+     "not_null": true,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "factor",
+     "type": "numeric",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "float",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "active",
+     "type": "boolean",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "boolean",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "create_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "write_date",
+     "type": "timestamp without time zone",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "datetime",
+      "translate": "",
+      "company_dependent": false
+     }
+    },
+    {
+     "name": "package_type_id",
+     "type": "integer",
+     "kind": null,
+     "not_null": false,
+     "default": null,
+     "field": {
+      "ttype": "many2one",
+      "translate": "",
+      "company_dependent": false
+     }
+    }
+   ]
+  }
+ ]
+}

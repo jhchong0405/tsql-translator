@@ -1,0 +1,523 @@
+{
+ "about": "Expectations chosen for the probe and finish cases (applied by tools/tsql_corpus_from_probe.py apply_expect_marks): a refusal of the measured conversion table, of GB-7, of GE or of GB Q6, and the R19 and W03 that the type owner of GA no longer gives.",
+ "cases": {
+  "dates/cast_date_to_datetime": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/cast_dt2_to_datetime": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to smalldatetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to smalldatetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/cast_number_to_datetime": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses integer to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/cast_string_int_column": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses varchar(40) to integer on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses varchar(40) to integer on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/date_type_in_insert_select": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/x_cmp_conversion3": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/x_dateadd_sdt_round": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/x_isdate_columns": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/f3_dateadd_inside": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses date to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_engb040": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_enus040": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_gb040": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_lit070": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_lit071": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_lit078": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d2_lit084": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d4_clock_clock_sdt": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime to smalldatetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d4_col_dt_cast": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d4_col_dto_zone": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to datetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to datetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dates/d4_col_sdt": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to smalldatetime on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses datetime2(6) to smalldatetime on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "dml/class_v_m08_coalesce": {
+   "oracle": {
+    "refuse": null,
+    "why": "GA (merge report, note 1): the scoped resolver binds the column, so the R19 of an unknown column is gone"
+   },
+   "postgres": {
+    "refuse": null,
+    "why": "GA (merge report, note 1): the scoped resolver binds the column, so the R19 of an unknown column is gone"
+   }
+  },
+  "dml/class_v_m08_isnull_blank": {
+   "postgres": {
+    "refuse": null,
+    "why": "GA (merge report, note 1): the scoped resolver binds the column, so the R19 of an unknown column is gone"
+   }
+  },
+  "dml/class_v_m08_left": {
+   "postgres": {
+    "refuse": null,
+    "why": "GA (merge report, note 1): the scoped resolver binds the column, so the R19 of an unknown column is gone"
+   }
+  },
+  "dml/class_v_m08_right": {
+   "postgres": {
+    "refuse": null,
+    "why": "GA (merge report, note 1): the scoped resolver binds the column, so the R19 of an unknown column is gone"
+   }
+  },
+  "funcs/newid": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GE (volatile check): the conversion of a random value names it more than once; kept as GE-2 decided"
+   }
+  },
+  "funcs/x05_float_decimal_overflow": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to numeric(5, 2) on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to numeric(5, 2) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "funcs/text_number_literals": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "funcs/text_number_number_real": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float(24) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "funcs/text_number_real": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses varchar(40) to float(24) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "funcs/try_number_literals": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses varchar(6) to float(24) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "funcs/try_number_real_texts": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses varchar(40) to float(24) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "query/m05_sys_tables": {
+   "postgres": {
+    "warnings": [
+     "W07"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/m07_sys_objects": {
+   "postgres": {
+    "warnings": [
+     "W07"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/matrix_v01_date_value_unknown_date": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_v01_decimal_value_unknown_decimal_5_1": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_v01_decimal_value_unknown_numeric_10_2": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_v01_float_value_unknown_float": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_v01_money_value_unknown_money": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_v01_money_value_unknown_smallmoney": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB-7 (step 3b): the type of the converted value is unknown, and SQL Server's conversion depends on it"
+   }
+  },
+  "query/matrix_g4_number_avg_decimal": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to numeric(10, 3) on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to numeric(10, 3) on postgres (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "query/matrix_fz_fz2284958090_01132": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "V01 on PostgreSQL (finish): NULL op a value that SQL Server rejects; PostgreSQL folds the NULL at plan time and the error of the value waits for the run time, so the error is lost"
+   }
+  },
+  "query/matrix_fz_fz2284958091_00528": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "query/matrix_fz_fz500487226_00840": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "V01 on PostgreSQL (finish): NULL op a value that SQL Server rejects; PostgreSQL folds the NULL at plan time and the error of the value waits for the run time, so the error is lost"
+   }
+  },
+  "query/matrix_fz_fz6_01161": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "the measured conversion table refuses float to float on oracle (step 2: a SILENT, LOUD or ERR_CLASS cell of the read-CAST matrix)"
+   }
+  },
+  "query/matrix_null_minus_power": {
+   "postgres": {
+    "refuse": "R25",
+    "why": "V01 on PostgreSQL (finish): NULL op a value that SQL Server rejects; PostgreSQL folds the NULL at plan time and the error of the value waits for the run time, so the error is lost"
+   }
+  },
+  "query/class_pv_qualified_control": {
+   "oracle": {
+    "warnings": [
+     "W25"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W25)"
+   },
+   "postgres": {
+    "warnings": [],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: )"
+   }
+  },
+  "query/class_pv_text_cell_group_order": {
+   "oracle": {
+    "warnings": [
+     "W25"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W25)"
+   },
+   "postgres": {
+    "warnings": [],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: )"
+   }
+  },
+  "query/class_tx_mul_decimal_overflow": {
+   "oracle": {
+    "refuse": "R25",
+    "why": "GB Q6: a text literal outside the grammar or the range of the target type (SQL Server raises Msg 8114 or 8115: REFUSED_OK)"
+   },
+   "postgres": {
+    "refuse": "R25",
+    "why": "GB Q6: a text literal outside the grammar or the range of the target type (SQL Server raises Msg 8114 or 8115: REFUSED_OK)"
+   }
+  },
+  "query/class_is_key_column_usage": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_is_primary_key_columns": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_is_table_constraints": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_ccu_fk_join": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_ccu_notes": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_ccu_referenced": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_fk_idiom": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_kcu_notes": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_pk_idiom": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_rc_notes": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_tc_deferrable": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_tc_notes": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "query/class_cv_tc_types": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  },
+  "schemas/class_v_n2_ccu_fk": {
+   "postgres": {
+    "warnings": [
+     "W07",
+     "W19"
+    ],
+    "why": "GA: the type owner gives the text rule (T05, W03) only to a typed text value; this column has no type here (shown: W07, W19)"
+   }
+  }
+ }
+}
