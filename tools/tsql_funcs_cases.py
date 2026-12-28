@@ -1,38 +1,26 @@
 #!/usr/bin/env python3
-"""Generate the class cases of the X and S rules of tsql_expr.py for the funcs corpus.
+"""Generate the funcs cases of the corpus: the classes of the text and number functions.
 
-usage: python tools/tsql_funcs_cases.py [--record] [--corpus] [--list] [--prefix NAME] [--env-dir DIR]
+Each reported defect names one input; the fix covers the class of inputs that it belongs to. The tables below hold one
+class each and give every case its T-SQL on the test fixture (the funcs category database: the base tables and ``fs`` /
+``ff``; synthetic data, no real data), its rules and what each target must do: equal rows with SQL Server 2022 (the
+default), a refusal (``refuse``), an accepted difference (``known`` with its warning) or a skip that gives the reason.
+A case that reads the column ``s`` of ``fs`` skips row 4: its '' is NULL on Oracle (the empty_vs_null difference of
+W01), and the class cases prove the rule, not that difference.
 
-Each reported defect names one input; the fix covers the class of inputs that it belongs to. The tables
-below hold one class each and give every case
-its T-SQL on the probe fixture (the funcs category database: the base tables and ``fs`` / ``ff``; synthetic data, no
-real data), its rules and what each target must do: equal rows with SQL Server 2022 (the default), a refusal
-(``refuse``), an accepted difference (``known`` with its warning) or a skip that names the owner of the missing part.
-A case that reads the column ``s`` of ``fs`` skips row 4: its '' is NULL on
-Oracle (the empty_vs_null difference of W01), and the class cases prove the rule, not that difference.
-
-* ``--record`` runs every case on SQL Server 2022 (``tests/engines/tsql_engine.py``; the settings of ``dbs-mssql.env``
-  in ``--env-dir``, default ``TSQL_ENV_DIR``) in a private database ``<prefix>_funcs`` (the fixture and the funcs
-  extras; built at the start, dropped at the end) and keeps the result (the harness normalisation) in
-  ``tools/tsql_funcs_cases.json``. A case keeps its recorded result while its T-SQL and mode do not change.
-* ``--corpus`` writes the cases into ``tests/tsql_corpus/funcs.json`` (ids ``funcs/<class>_<case>``, after the probe
-  cases; the earlier cases of this tool, ``probe.file`` ``tsql_funcs_cases.json``, are replaced): ``expect.mssql`` is the recorded result, the goldens are null.
-  ``check_tsql_engines.py --category funcs --only <ids>`` then proves the rows on Oracle XE 18c and PostgreSQL 16.
-
-Run it with a Python that has sqlglot 30.23.0 (and pymssql for ``--record``). It prints no password.
+A case keeps the SQL Server result of tests/tsql_corpus/funcs.json while its T-SQL, its mode and its check query do not
+change.
 """
-import argparse
-import json
-import os
 import sys
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
-CASES_FILE = TOOL_DIR / "tools" / "tsql_funcs_cases.json"
-ABOUT = "Class cases of the X and S rules of tsql_expr.py for the funcs corpus."
-FUNCS = TOOL_DIR / "tests" / "tsql_corpus" / "funcs.json"
+sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+import corpus_cases
+
 TARGETS = ("oracle", "postgres")
-NOT_ROW4 = "id <> 4"  # fs row 4: s = '' (NULL on Oracle)
+REFUSED = {t: {"refuse": "R25"} for t in TARGETS}
 
 # -- the classes -------------------------------------------------------------------------------------------------
 # (case suffix, rules, why, T-SQL[, {target: {"refuse": id} | {"known": kind, "warnings": [..]}}])
@@ -121,10 +109,10 @@ X12_TYPE = [
      "SELECT o.order_id, ISNULL(p.unit_price, o.total_amount) AS x " + P_NULL % "orders o" + " ORDER BY 1"),
     ("decimal_float", ["X12", "X05"], "ISNULL(decimal, float) rounds the binary value of the float",
      "SELECT f.id, ISNULL(p.unit_price, f.f) AS a, ISNULL(p.weight_kg, f.f) AS b " + P_NULL % "ff f" +
-     " ORDER BY 1"),
+     " ORDER BY 1", REFUSED),
     ("decimal_float_computed", ["X12", "X05"], "ISNULL(decimal(10,3), float expression): 625 computed floats",
      "SELECT a.id, b.id, ISNULL(p.weight_kg, a.f + b.f / 7) AS x FROM products p CROSS JOIN ff a CROSS JOIN ff b "
-     "WHERE p.product_id = 1 AND a.f < 1000 AND b.f < 1000 ORDER BY 1, 2"),
+     "WHERE p.product_id = 1 AND a.f < 1000 AND b.f < 1000 ORDER BY 1, 2", REFUSED),
     ("money_decimal", ["X12"], "ISNULL(money, decimal(19,7)) rounds to 4 decimals",
      "SELECT p.product_id, ISNULL(c.credit_limit, p.unit_price * 1.00001) AS x FROM customers c CROSS JOIN products p "
      "WHERE c.customer_id = 5 ORDER BY 1"),
@@ -466,9 +454,6 @@ OPEN_ITEMS = [
 
 CLASSES_B = {"derived": DERIVED, "char": CHAR, "x11_nested": X11_NESTED, "pivot": PIVOT, "open": OPEN_ITEMS}
 
-# -- refused forms (group expr) ------------------------------------------------------
-REFUSED = {t: {"refuse": "R25"} for t in TARGETS}
-
 # SQL Server converts a blank text ('' or blanks) to 0 for an int, float or money value and raises Msg 8114 for a
 # decimal, Msg 402 for bit (measured on SQL Server 2022); Oracle TO_NUMBER('') is NULL (a wrong write), PostgreSQL
 # raises for ''.
@@ -591,7 +576,7 @@ TEXT_NUMBER = [
     ("real", ["X05"], "CAST(text AS real) is 4 bytes (Oracle FLOAT kept 1.23456789), read back as float",
      text_rows(NUMBER_TEXTS) + "SELECT k, CAST(CAST(v AS real) AS float) AS a, CAST(CONVERT(real, v) AS float) AS b "
      "FROM t ORDER BY k"),
-    ("literals", ["X05", "V01"], "literal and variable texts; a blank text is 0",
+    ("literals", ["V01", "X05"], "literal and variable texts; a blank text is 0",
      "DECLARE @v varchar(20) = '1.23456789'; SELECT CAST(@v AS float) AS a, CAST('123456789' AS float) AS b, "
      "CAST('1.23456' AS money) AS c, CAST(' 1.5 ' AS float) AS d, CAST('1e3' AS float) AS e, CAST('' AS float) "
      "AS f, CAST('   ' AS money) AS g, CAST(CAST('' AS real) AS float) AS h, CAST('1.23455' AS smallmoney) AS i"),
@@ -805,7 +790,7 @@ CHAR_CASE = [
 MONEY_LITERAL = [
     ("text_operand", ["X14", "X02"], "a text times, plus or minus a money literal is money",
      text_rows(["'1.25'", "' 2.5 '", "'3'", "'-0.33335'"]) + "SELECT k, v * $1.1 AS a, $2 * v AS b, v + $0.5 AS c, "
-     "v - $1 AS d, v / $2 AS e FROM t ORDER BY k"),
+     "v - $1 AS d, v / $2 AS e FROM t ORDER BY k", REFUSED),
     ("counts", ["S05", "S06", "S09"], "a money count of LEFT, RIGHT, REPLICATE and SPACE rounds",
      "SELECT product_id, LEFT(sku, $2.5) AS a, RIGHT(sku, $2.5) AS b, REPLICATE('x', $2.5) + '|' AS c, SPACE($1.5) + "
      "'|' AS d, LEFT(sku, $2.4999) AS e FROM products ORDER BY product_id"),
@@ -920,132 +905,15 @@ def build_cases():
     out = []
     for classes in (CLASSES, CLASSES_B, CLASSES_C, CLASSES_D):
         for cls, rows in classes.items():
-            for row in rows:
-                suffix, rules, why, tsql = row[:4]
-                overrides = row[4] if len(row) > 4 else {}
-                expect = {}
-                for target in TARGETS:
-                    o = overrides.get(target) or {}
-                    expect[target] = {"sql": None, "refuse": o.get("refuse"),
-                                      "warnings": list(o.get("warnings") or ()), "known": o.get("known")}
-                    if o.get("skip"):
-                        expect[target]["skip"] = o["skip"]
-                out.append({"category": "funcs", "id": cls + "_" + suffix, "class": cls, "rules": rules,
-                            "why": why, "tsql": tsql, "mode": "read", "check": None, "expect": expect})
+            for suffix, rules, why, tsql, *expect in rows:
+                out.append({"category": "funcs", "id": cls + "_" + suffix, "rules": rules, "why": why, "tsql": tsql,
+                            "ordered": None, "expect": expect[0] if expect else {}})
     for writes in (WRITE_CASES, WRITE_CASES_C, WRITE_CASES_D):
-        for row in writes:
-            suffix, rules, why, tsql, check = row[:5]
-            overrides = row[5] if len(row) > 5 else {}
-            expect = {t: {"sql": None, "refuse": None, "warnings": [], "known": None} for t in TARGETS}
-            for target in TARGETS:
-                if (overrides.get(target) or {}).get("skip"):
-                    expect[target]["skip"] = overrides[target]["skip"]
-            out.append({"category": "funcs", "id": suffix, "class": suffix.rsplit("_", 2)[0], "rules": rules,
-                        "why": why, "tsql": tsql, "mode": "write", "check": check, "expect": expect})
-    ids = [c["id"] for c in out]
-    if len(ids) != len(set(ids)):
-        raise SystemExit("duplicate case ids")
+        for name, rules, why, tsql, check, *expect in writes:
+            out.append({"category": "funcs", "id": name, "rules": rules, "why": why, "tsql": tsql, "check": check,
+                        "ordered": None, "expect": expect[0] if expect else {}})
     return out
-
-
-def load_recorded():
-    if not CASES_FILE.exists():
-        return {}
-    with open(CASES_FILE, encoding="utf-8") as handle:
-        return {c["id"]: c for c in json.load(handle)["cases"]}
-
-
-def record(cases, prefix, env_dir):
-    sys.path.insert(0, str(TOOL_DIR / "tests" / "engines"))
-    if env_dir:
-        os.environ["TSQL_ENV_DIR"] = env_dir
-    import tsql_engine as eng
-    if env_dir:
-        eng.set_env_dir(env_dir)
-    name = "%s_funcs" % prefix.lower().rstrip("_")
-    eng.create_db("mssql", name, drop_first=True)
-    try:
-        eng.load_fixture("mssql", name)
-        eng.load_extras("mssql", name, "funcs")
-        for case in cases:
-            with eng.session("mssql", name) as s:
-                r = s.execute(case["tsql"])
-                rc = s.execute(case["check"]) if case.get("check") and r["ok"] else None
-            case["mssql_result"] = {"columns": r["columns"], "rows": r["rows"], "row_count": r["row_count"],
-                                    "affected": r.get("affected"), "error": None if r["ok"] else r["error"]}
-            if rc is not None:
-                case["mssql_result"].update({"check_columns": rc["columns"], "check_rows": rc["rows"],
-                                             "check_row_count": rc["row_count"]})
-            print("recorded %-60s %s" % (case["id"], "error: " + r["error"][:80] if not r["ok"] else
-                                         "%d rows" % r["row_count"]))
-    finally:
-        eng.drop_db("mssql", name)
-        eng.close_all()
-
-
-def corpus_case(case):
-    res = case.get("mssql_result") or {}
-    mssql = {"columns": res.get("columns"), "rows": res.get("rows"), "row_count": res.get("row_count"),
-             "affected": res.get("affected"), "check_columns": res.get("check_columns"),
-             "check_rows": res.get("check_rows"), "check_row_count": res.get("check_row_count"),
-             "error": res.get("error"), "truncated": False}
-    if mssql["error"]:
-        mssql["rows"] = mssql["row_count"] = mssql["columns"] = None
-    out = {"id": "funcs/" + case["id"], "category": "funcs", "rules": case["rules"],
-           "probe": {"file": CASES_FILE.name, "id": case["id"], "rule": None}, "tsql": case["tsql"],
-           "mode": case["mode"], "options": {}, "schema": "fixture",
-           "db": {"mssql": "probe_funcs", "oracle": "PROBE_FUNCS", "postgres": "probe_funcs"},
-           "check": case.get("check"), "ordered": None, "note": case["why"],
-           "expect": {"mssql": mssql}, "proof": {t: None for t in TARGETS}, "proof_check": {t: None for t in TARGETS}}
-    for target in TARGETS:
-        out["expect"][target] = dict(case["expect"][target])
-    return out
-
-
-def write_corpus(cases):
-    with open(FUNCS, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    kept = [c for c in doc["cases"] if (c.get("probe") or {}).get("file") != CASES_FILE.name]
-    doc["cases"] = kept + [corpus_case(c) for c in cases]
-    with open(FUNCS, "w", encoding="utf-8") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=1)
-        handle.write("\n")
-    print("funcs.json: %d probe cases kept, %d class cases written" % (len(kept), len(cases)))
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--record", action="store_true", help="record the SQL Server results of new or changed cases")
-    parser.add_argument("--corpus", action="store_true", help="write the cases into tsql_corpus/funcs.json")
-    parser.add_argument("--list", action="store_true", help="print the case ids")
-    parser.add_argument("--prefix", default="tsqlt_rec", help="the private database prefix of --record")
-    parser.add_argument("--env-dir", default=os.environ.get("TSQL_ENV_DIR"))
-    args = parser.parse_args(argv)
-    cases = build_cases()
-    recorded = load_recorded()
-    for case in cases:
-        old = recorded.get(case["id"])
-        if old and old["tsql"] == case["tsql"] and old["mode"] == case["mode"] and old.get("check") == case.get(
-                "check") and old.get("mssql_result") is not None:
-            case["mssql_result"] = old["mssql_result"]
-    if args.list:
-        print("\n".join("funcs/" + c["id"] for c in cases))
-    if args.record:
-        todo = [c for c in cases if c.get("mssql_result") is None]
-        if todo:
-            record(todo, args.prefix, args.env_dir)
-    missing = [c["id"] for c in cases if c.get("mssql_result") is None]
-    with open(CASES_FILE, "w", encoding="utf-8") as handle:
-        json.dump({"format": 1, "about": ABOUT, "cases": cases}, handle, ensure_ascii=False,
-                  indent=1)
-        handle.write("\n")
-    if args.corpus:
-        if missing:
-            raise SystemExit("no SQL Server result for %d cases (run --record first): %s" % (len(missing),
-                                                                                           ", ".join(missing[:5])))
-        write_corpus(cases)
-    return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(corpus_cases.run(corpus_cases.OWNERS["funcs"], build_cases, __doc__))

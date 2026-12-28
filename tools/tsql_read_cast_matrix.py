@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Read-CAST matrix of: source types x edge
-values x source shapes x target types x syntax forms, the implicit conversion edges of the edge pass, and a held-out
-cell set, with SQL Server 2022 references.
+"""Read-CAST matrix: source types x edge values x source shapes x target types x syntax forms, the implicit conversion
+edges of the edge pass, and a held-out cell set, with SQL Server 2022 references.
 
 usage: python tools/tsql_read_cast_matrix.py --list [--set SET] [--only KEY,..]
        python tools/tsql_read_cast_matrix.py --static [--set SET] [--code DIR] [--out FILE] [--only KEY,..]
@@ -21,7 +20,7 @@ The "cast" cells. A cell is one statement ``SELECT <form>(<value> AS <type>) AS 
 (SQL Server stops at the first error):
 
 * the source types (SOURCES): one column of each type of the edge-value table ``w_edge`` of the dml fixture
-  (``tools/tsql_corpus_from_probe.py`` W_EDGE_COLUMNS: tinyint to char(10)), and time(3), datetimeoffset(3) and
+  (``tests/tsql_fixture/extras_source.py`` W_EDGE_COLUMNS: tinyint to char(10)), and time(3), datetimeoffset(3) and
   nchar(10), which have no fixture column (their values are typed texts: EXPR_SOURCES);
 * the edge values (``W_EDGE_ROWS``): the range ends, the rounding edges and the text grammars of each type, in every
   shape; the one exception is
@@ -41,12 +40,11 @@ The "cast" cells. A cell is one statement ``SELECT <form>(<value> AS <type>) AS 
   TRY_CONVERT (no style) for the column shape of v1. A uniqueidentifier result is read as ``CAST(.. AS varchar(36))``,
   with its case (no LOWER).
 
-The listed "cast" cells:
-the sibling pairs of the census (``tools/tsql_read_cast_siblings.json``, ``sibling_cells``: each
-exact pair that a family entry allowed for the corpus and the gates with no cell of its own, so that the measured
-parameters of each family cover the parameters that the corpus looks up), the cells of the parameter classes, and the
-cells that group GT asked for (``requested_cells``: AM/PM texts, datetimeoffset values with offsets, time to
-datetimeoffset, offsets out of range).
+The listed "cast" cells: the sibling pairs of the census (``tools/tsql_read_cast_siblings.json``, ``sibling_cells``:
+each exact pair that a family entry allowed for the corpus and the matrices with no cell of its own, so that the
+measured parameters of each family cover the parameters that the corpus looks up), the cells of the parameter classes
+(``class_cells``) and the requested cells (``requested_cells``: AM/PM texts, datetimeoffset values with offsets, time
+to datetimeoffset, offsets out of range).
 
 The "implicit" cells: one
 value a of a source type at each of its edge values and one value b of another type, in a comparison, a simple CASE,
@@ -103,9 +101,10 @@ another measurement.
 
 ``--allowlist`` writes the conversion table from the measurements through ``tsql_convert.allow_text`` (the one
 format owner; ``--allow-base``, default ``tsql_convert_allow.py`` of this tree, is the table that the measured
-translator used: the seed of ``python tsql_convert.py --seed`` for a certification, because a refusal never certifies
-and the refusals of a generated table would only refuse again; the tool stops when a measurement was made with
-another table, ``allow_sha256`` of its meta). The rules (``allowlist_entries``):
+translator used: the seed of ``tools/tsql_convert_seed.py`` for a certification, because a refusal never certifies
+and the refusals of a generated table would only refuse again; the script stops with exit code 2 when
+``allow_sha256`` of the meta of a measurement is missing or is the digest of another table). The rules
+(``allowlist_entries``):
 
 * an ERR_CLASS cell (both engines raise errors of no common class) stops the run as a judge gap: the error classes of
   ``check_tsql_engines.ERROR_CLASSES`` must be closed before a table is written;
@@ -127,7 +126,7 @@ another table, ``allow_sha256`` of its meta). The rules (``allowlist_entries``):
 * an allowed read entry (CAST or TRY_CAST in mode read or "*") that no cell measured gets a ``refuse`` entry with the
   evidence ``UNMEASURED`` (measured.counts);
 * a text family to datetimeoffset is certified for the literal shape only;
-* the required cells (``RequiredCheck``, the bounds design, step 4): a passing cell of a CAST or TRY_CAST entry of a
+* the required cells (``RequiredCheck``): a passing cell of a CAST or TRY_CAST entry of a
   ``required_pair`` certifies only when the required key of its source and target (``required_key``, its shape and
   syntax, on its engine) is complete: every required cell of the key is measured with the T-SQL of the generator,
   passes (``certify_status``; a cell whose model result is a raise also passes when the translator refuses it with
@@ -142,12 +141,12 @@ another table, ``allow_sha256`` of its meta). The rules (``allowlist_entries``):
   INSERT and UPDATE into a column of its target type of ``WRITE_TABLE``, which ``--measure`` makes on the three
   engines and drops again; ``_write_entries``: the recipe that the measured write used, the class pairs of its
   complete keys); each bounds family pair gets a refusal floor of every other syntax class (mode ``ANY``, no shape:
-  ``WRITE_TEXT``, ``EDGE_TEXT``), so that no edge context and no write falls back to the CAST entry; and the label of
+  ``tsql_convert.UNTESTED``), so that no edge context and no write falls back to the CAST entry; and the label of
   the table names ``REQUIRED_LABEL``. The "assign" entry of every other ``required_pair`` (a native or later write of
   the base: decimal, bigint or money into real or float, an int into decimal, a number into bit) certifies from the
   write set too: its base
-  entry is refused (``WRITE_TEXT``) and an entry per shape keeps its recipe where the write keys of the shape are
-  complete (``_planned_write_cut``);
+  entry is refused (``tsql_convert.UNTESTED``) and an entry per shape keeps its recipe where the write keys of the
+  shape are complete (``_planned_write_cut``);
 * a certified family entry gets the parameter classes of the passing cells of its kept shapes as its
   ``param_domain`` (``tsql_convert.param_class``, ``tsql_convert.param_domain_text``, which ``tsql_convert.lookup``
   enforces: a parameter of an unmeasured class refuses; the grammar: clauses
@@ -165,13 +164,12 @@ another table, ``allow_sha256`` of its meta). The rules (``allowlist_entries``):
 evidence as JSON. ``--held-out-gate FILE`` exits 1 when a held-out cell is SILENT or ERR_CLASS on a target (LOUD and
 REFUSED cells are counted as friction).
 
-Run it with the probe venv (sqlglot 30.23.0, pymssql, psycopg, oracledb). It prints no password. The fixture is
-synthetic: no real data.
+``--measure`` needs the three engines and ``pip install -e ".[engines]"`` (docs/testing.md); the other commands need
+``pip install -e .`` only. The tool prints no password. The fixture is synthetic: no real data.
 """
 import argparse
 import collections
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -185,17 +183,20 @@ from fractions import Fraction
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
+if str(TOOL_DIR / "tools") not in sys.path:
+    sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+from tsql_write_matrix import FAILING, FIXTURE, ORDER, moves_table, status_table, worst  # noqa: E402
+
 ENGINE_TARGETS = ("oracle", "postgres")
 PREFIX = "rcm_"
 IMPLICIT_PREFIX = "rci_"
 HELD_PREFIX = "rch_"
 EVIDENCE_LIMIT = 8
-BAD = ("SILENT", "LOUD", "ERR_CLASS")
 LOUD_RULES = {"refuse": ("SILENT", "LOUD"), "allow": ("SILENT",)}
 LOUD_DEFAULT = "refuse"
 CERTIFYING = ("PASS", "KNOWN")
 UNMEASURED = "unmeasured"
-ORDER = ["PASS", "KNOWN", "REFUSED_OK", "REFUSED", "ERR_CLASS", "LOUD", "SILENT"]
 INTERNAL = re.compile(r"\binternal(?::|\s+error\b)", re.I)
 VOLATILE_KINDS = {
     "random": re.compile(r"(?i)\bRAND\s*\(|\bNEWID\s*\(|\bNEWSEQUENTIALID\s*\(|\bCRYPT_GEN_RANDOM\s*\("),
@@ -203,16 +204,6 @@ VOLATILE_KINDS = {
 }
 SETS = ("cast", "implicit", "held-out", "required", "required-write", "all")
 
-
-def _fixture_tool():
-    spec = importlib.util.spec_from_file_location("tsql_corpus_from_probe",
-                                                  str(TOOL_DIR / "tools" / "tsql_corpus_from_probe.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-FIXTURE = _fixture_tool()
 EDGE_ID = FIXTURE.W_EDGE_ID
 EDGE_COLUMN = FIXTURE.W_EDGE_COLUMN
 EDGE_VALUE = {(key, tag): value for key, tag, value in FIXTURE.W_EDGE_ROWS}
@@ -335,7 +326,7 @@ def edges(key):
 
 
 def _volatile_rows(key):
-    """The two rows of the random pick of a volatile cell: v1 and v2
+    """The two rows of the random pick of a volatile cell: v1 and v2, or v1 and ``VOLATILE_PARTNER`` where v2 of the
     source is out of the range of a target type (smallint 300, bigint 3000000000: the conversion of the membership
     rows then raises on one engine and not on another, by the order of evaluation, so the cell measured chance)."""
     return (_row(key, "v1"), _row(key, VOLATILE_PARTNER if (key, VOLATILE_PARTNER) in EDGE_ID else "v2"))
@@ -552,9 +543,9 @@ _DIGITS = "1234567890" * 4
 
 
 def load_siblings(path=None):
-    """[(source key, target key, syntax)] of the sibling pairs: the census of
-   . Their cells make the measured parameters of each family cover the
-    parameters that the corpus looks up (``tsql_convert.lookup`` enforces the ``param_domain`` classes)."""
+    """[(source key, target key, syntax)] of the sibling pairs: the census of ``SIBLING_FILE``. Their cells make the
+    measured parameters of each family cover the parameters that the corpus looks up (``tsql_convert.lookup``
+    enforces the ``param_domain`` classes)."""
     path = Path(path) if path else SIBLING_FILE
     if not path.exists():
         return []
@@ -682,8 +673,8 @@ REQUESTED = [("ampm", "varchar(40)", AMPM_TEXTS, AMPM_TARGETS), ("dto", "datetim
 
 
 def requested_cells():
-    """The cells that group GT asked for (C2.counts: the recipes of these pairs changed,
-    and their family entries had no PASS of the shape that reaches them): the SQL Server AM/PM texts of a varchar
+    """The requested cells (``REQUESTED``: the recipes of these pairs changed, and their family entries had no PASS of
+    the shape that reaches them): the SQL Server AM/PM texts of a varchar
     column into datetime, smalldatetime, datetime2(n), date and time(n); datetimeoffset values with offsets (also
     1700-06-01, 0001-01-01, 9999-12-31 23:59:59.9999999 and 13:45:29.999) into time(n), datetime, smalldatetime,
     datetime2(n) and datetimeoffset(n); a time column into datetimeoffset(n); offsets out of the range +-14:00 of a
@@ -1135,7 +1126,7 @@ def _bound_points(plan):
 def _grid_points(plan, target, spec):
     """[(tag, point)]: grid midpoints inside the range (a tie of the rounding of ``plan``), positive and negative:
     datetime the decimal tie of 40.5 ticks and the tie of 1/1024 day (a binary64 and decimal value), smalldatetime
-    10.5 minutes and the tie of 1/64 day (``tsql_facts.DAY_TIES``), real from float also 2^-150 (the tie of 0 and
+    10.5 minutes and the tie of 1/64 day (measured), real from float also 2^-150 (the tie of 0 and
     the least binary32 value)."""
     rounding = plan.rounding
     if rounding == "truncate":
@@ -1279,7 +1270,7 @@ def required_value(shape, spec, value):
 
 
 def required_expect(target, source_type, text, precision, scale, syntax):
-    """The result that the facts model gives for the cell (design step 4: the literal is first normalized to its SQL
+    """The result that the facts model gives for the cell (the literal is first normalized to its SQL
     Server source representation, ``tsql_facts.source_value``, and literals and run-time values take the one plan
     ``tsql_facts.final``): "value:<numerator>/<denominator>" (days since 1900-01-01 for datetime and smalldatetime),
     "raise:<msg>" ("raise:" when the facts name no number) or, for TRY_CAST, "null" where CAST raises."""
@@ -1736,13 +1727,20 @@ def is_held_out(cell_id, row=None):
     return str(cell_id).startswith(HELD_PREFIX) or (row or {}).get("kind") == "held_out"
 
 
+def _counter():
+    try:
+        from tsql_translator.tsql_final import emitted_volatile_counts
+    except ImportError:
+        from tsql_translator.tsql_expr import emitted_volatile_counts
+    return emitted_volatile_counts
+
+
 def volatile_counts(tsql_text, sql, target):
     """{kind: [T-SQL count, emitted count]} of the random values and the sequence values of a statement and its
     translation on ``target``. The emitted count is the translator's own. An Oracle NEXTVAL gives one value per row
     however often a statement
     names it, so the sequence kind counts on PostgreSQL only (nextval() gives a new value at each call)."""
-    from tsql_translator import tsql_expr
-    emitted = dict(zip(("random", "sequence"), tsql_expr.emitted_volatile_counts(sql or "")))
+    emitted = dict(zip(("random", "sequence"), _counter()(sql or "")))
     out = {}
     for kind, made in VOLATILE_KINDS.items():
         if kind == "sequence" and target == "oracle":
@@ -1786,12 +1784,20 @@ def static_contexts(tsql, tsql_schema, mode):
                             options=tsql.Options()) for t in ENGINE_TARGETS}
 
 
+def use_code(code=None):
+    root = Path(code).resolve() if code else TOOL_DIR
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    import tsql_translator
+    if code and Path(tsql_translator.__file__).resolve().parents[1] != root:
+        raise SystemExit("--code %s: this process already runs the translator %s" % (code, tsql_translator.__file__))
+    return root
+
+
 def static_run(items, mode, code=None, out=None, label="read-CAST matrix"):
     """Translate every (id, T-SQL) of ``items`` on both targets with the translator of ``code`` and no engine; print
     the counts and the failing statements (INTERNAL, COPIED); returns the number of failing statements."""
-    code = Path(code).resolve() if code else TOOL_DIR
-    if str(code) not in sys.path:
-        sys.path.insert(0, str(code))
+    code = use_code(code)
     from tsql_translator import tsql
     from tsql_translator import tsql_schema
     contexts = static_contexts(tsql, tsql_schema, mode)
@@ -1860,9 +1866,8 @@ def _head(code):
     return out
 
 
-def _allow_digest(code):
-    path = Path(code) / "tsql_convert_allow.py"
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+def allow_digest(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 PROBE_FIELDS = (("type_probe", "mssql_source_type"), ("partner_probe", "mssql_partner_type"),
@@ -1873,10 +1878,10 @@ def measure(args):
     code = Path(args.code).resolve() if args.code else TOOL_DIR
     sys.path.insert(0, str(TOOL_DIR / "tests" / "engines"))
     sys.path.insert(1, str(code))
-    sys.path.insert(2, str(TOOL_DIR / "tools"))
     if args.env_dir:
         os.environ["TSQL_ENV_DIR"] = args.env_dir
     from tsql_translator import tsql
+    from tsql_translator import tsql_convert
     from tsql_translator import tsql_schema
     import tsql_engine as eng
     import check_tsql_engines as engines
@@ -1890,10 +1895,10 @@ def measure(args):
     starts = {engine: eng.sequence_starts("dml", engine) for engine in eng.ENGINES}
     types = {}
     started = time.time()
-    meta = {"code": str(code), "git": _head(code), "allow_sha256": _allow_digest(code), "cells": len(todo),
-            "set": args.set, "db": args.db, "assign": bool(args.assign), "servers": eng.server_versions(),
-            "packages": eng.package_versions(), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "write_table": WRITE_TABLE if writes else None}
+    meta = {"code": str(code), "git": _head(code), "allow_sha256": allow_digest(tsql_convert.ALLOW_PATH),
+            "cells": len(todo), "set": args.set, "db": args.db, "assign": bool(args.assign),
+            "servers": eng.server_versions(), "packages": eng.package_versions(),
+            "started": time.strftime("%Y-%m-%d %H:%M:%S"), "write_table": WRITE_TABLE if writes else None}
     if writes:
         _write_table(eng, args.db, {e: write_table_ddl(e, tsql, write_contexts) for e in eng.ENGINES})
     try:
@@ -2037,22 +2042,12 @@ def load(path):
     return meta, {row["id"]: row for row in lines[1:] if "id" in row}
 
 
-def worst(row):
-    return max((row["targets"][t]["status"] for t in ENGINE_TARGETS), key=ORDER.index)
-
-
 def report(args):
     meta, head = load(args.report)
     base = load(args.base)[1] if args.base else None
     lines = ["# Read-CAST matrix", "", "Code: %s (%s). Cells: %d. Worst status of the two targets per cell."
              % (meta.get("code"), (meta.get("git") or {}).get("head"), len(head)), ""]
-    counts = collections.Counter(worst(r) for r in head.values())
-    bcounts = collections.Counter(worst(r) for r in base.values()) if base else {}
-    lines.append("| Status | Head |" + (" Base |" if base else ""))
-    lines.append("|---|---|" + ("---|" if base else ""))
-    for status in ORDER:
-        lines.append("| %s | %d |%s" % (status, counts.get(status, 0), (" %d |" % bcounts.get(status, 0)) if base
-                                         else ""))
+    lines += status_table(head, base)
     kinds = collections.Counter((r.get("kind") or "cast", worst(r)) for r in head.values())
     if len({k for k, _ in kinds}) > 1 or any(k != "cast" for k, _ in kinds):
         lines += ["", "| Set | " + " | ".join(ORDER) + " |", "|---|" + "---|" * len(ORDER)]
@@ -2071,27 +2066,24 @@ def report(args):
         for target_type in TARGET_TYPES:
             rows = [r for r in head.values() if r["shape"] == shape and r["type"] == target_type
                     and (r.get("kind") or "cast") == "cast"]
-            bad = [r for r in rows if worst(r) in BAD]
+            bad = [r for r in rows if worst(r) in FAILING]
             row.append(str(len(bad)) if rows else "-")
         lines.append("| %s | %s |" % (shape, " | ".join(row)))
     implicit = [r for r in head.values() if r.get("kind") == "implicit"]
     if implicit:
         lines += ["", "## Implicit cells per template (failing / all)", ""]
-        per = collections.Counter((r["template"], worst(r) in BAD) for r in implicit)
+        per = collections.Counter((r["template"], worst(r) in FAILING) for r in implicit)
         for name, _, _, _ in IMPLICIT_TEMPLATES:
             lines.append("- %s: %d / %d" % (name, per.get((name, True), 0), per.get((name, True), 0)
                                             + per.get((name, False), 0)))
     lines += ["", "## Failing cells", ""]
     for cell_id, row in sorted(head.items()):
-        if worst(row) in BAD:
+        if worst(row) in FAILING:
             details = "; ".join("%s %s: %s" % (t, row["targets"][t]["status"], row["targets"][t]["detail"])
-                                for t in ENGINE_TARGETS if row["targets"][t]["status"] in BAD)
+                                for t in ENGINE_TARGETS if row["targets"][t]["status"] in FAILING)
             lines.append("- %s (%s): %s" % (cell_id, row.get("mssql_source_type"), details[:300]))
     if base:
-        lines += ["", "## Against the base", ""]
-        moves = collections.Counter((worst(base[c]), worst(r)) for c, r in head.items() if c in base)
-        for (a, b), n in sorted(moves.items(), key=lambda kv: (ORDER.index(kv[0][0]), ORDER.index(kv[0][1]))):
-            lines.append("- %s -> %s: %d" % (a, b, n))
+        lines += ["", "## Against the base", ""] + moves_table(head, base)
     text = "\n".join(lines) + "\n"
     if args.out:
         with open(args.out, "w", encoding="utf-8") as handle:
@@ -2180,9 +2172,8 @@ SQLSERVER_ERROR = re.compile(r"^\s*Msg (\d+)\b[^:]*:\s*(.*?)\s*$", re.S)
 
 def refused_raise(cell, row, engine):
     """True when a required cell whose expected result is a raise (the facts model: "raise:<msg>") is REFUSED_OK on
-    ``engine`` and the refusal carries the SQL Server message of the reference: its number ("Msg <n>") or its text
-   . ``required_problem`` then checks that SQL
-    Server raises the message of the model."""
+    ``engine`` and the refusal carries the SQL Server message of the reference: its number ("Msg <n>") or its text.
+    ``required_problem`` then checks that SQL Server raises the message of the model."""
     if not str(cell.get("required", {}).get("expect", "")).startswith("raise:"):
         return False
     target = (row.get("targets") or {}).get(engine) or {}
@@ -2217,55 +2208,45 @@ DTO_SCOPE_TEXT = ("a value that is not a literal to datetimeoffset (the targets 
 
 
 def _dto_scope_pair(entry, tc):
-    """True for an entry of a text family to datetimeoffset: the translator refuses such a value that is not a literal
-   , so the table certifies the literal shape only (GT request to
-    GM). The conversion owner looks the pair up before the D rule reads the cut, so the refused column and expression
-    shapes carry the reason of the cut (``DTO_SCOPE_TEXT``, the refusal text of the translator; finish 1c)."""
+    """True for an entry of a text family to datetimeoffset: the translator refuses such a value that is not a
+    literal, so the table certifies the literal shape only. The conversion owner looks the pair up before the D rule
+    refuses the value, so the refused column and expression shapes carry the reason (``DTO_SCOPE_TEXT``, the refusal
+    text of the translator)."""
     return tc.type_family(entry.source) in tc.TEXTS and tc.type_family(entry.target_type) == "datetimeoffset"
 
 
 BOUNDS_SCOPE = "bounds_scope"
 BOUNDS_NUMBERS = ("tinyint", "smallint", "int", "bigint", "bit", "decimal", "numeric", "money", "smallmoney", "float",
                   "real")
-BOUNDS_TEXT = ("the bounds and the grid of the target type are not proven for this source (the design review of the "
-               "bounds, step 1: a number to datetime or smalldatetime reads days past the range and off the 1/300 "
-               "second grid, a float to money, smallmoney or decimal rounds the decimal text, not the binary64 value)")
+BOUNDS_TEXT = ("the bounds and the grid of the target type are not proven for this source (a number to datetime or "
+               "smalldatetime reads days past the range and off the 1/300 second grid, a float to money, smallmoney or "
+               "decimal rounds the decimal text, not the binary64 value)")
 
 
 REQUIRED_MARK = "required:"
 REQUIRED_REFUSED = REQUIRED_MARK + "refused"
 REQUIRED_LABEL = "required cells of the bounds design, step 4"
 REQUIRED_REASON = "a required cell is missing or fails"
-REQUIRED_TEXT = ("the bounds and the grid of the target type are not proven for this source: a required cell of the "
-                 "key (a value just inside and just outside each bound, the neighbours of a grid midpoint, a carry, a "
-                 "check-order case) is missing or fails (the bounds design, step 4)")
+REQUIRED_TEXT = ("the bounds and the grid of the target type are not proven for this source: a test value (just inside "
+                 "or just outside a bound, beside a grid midpoint, in a carry) is missing or fails")
 
 
 def _bounds_pair(source, target, tc):
-    """True for a pair of step 1 of the bounds design (CAST(CAST(-1 AS bigint) AS smalldatetime) is 1899-12-31,
-CAST(CAST(-53691 AS int) AS
-    datetime) 1752-12-31, CAST(ABS(1E-8) AS datetime) off the 1/300 second grid, CAST(922337203685477.5807E0 AS money)
-    past the money range, CAST(1.00105E0 AS smallmoney) 1.0011). With the required cells (``allowlist_entries`` with
-    a required index, step 4) the CAST and TRY_CAST entries of these pairs are certified exactly when their required
-    cells hold, and an entry of another syntax class of the pair (an edge context or "assign" of its own, which no
-    required cell measures) is refused; without an index every entry of the pair is refused (step 1). Float to real
-    too."""
+    """True for a bounds pair: the CAST of the target does not keep the bounds or the grid of SQL Server
+    (CAST(CAST(-1 AS bigint) AS smalldatetime) is 1899-12-31, CAST(CAST(-53691 AS int) AS datetime) 1752-12-31,
+    CAST(ABS(1E-8) AS datetime) off the 1/300 second grid, CAST(922337203685477.5807E0 AS money) past the money range,
+    CAST(1.00105E0 AS smallmoney) 1.0011; float to real too). With the required cells (``allowlist_entries`` with a
+    required index) the CAST and TRY_CAST entries of these pairs are certified exactly when their required cells hold,
+    and an entry of another syntax class of the pair (an edge context or "assign" of its own, which no required cell
+    measures) is refused; without an index every entry of the pair is refused."""
     s, t = tc.type_family(source), tc.type_family(target)
     return s in BOUNDS_NUMBERS and t in ("datetime", "smalldatetime") \
         or s in ("float", "real") and t in ("money", "smallmoney", "decimal", "numeric") \
         or s == "float" and t == "real"
 
 
-WRITE_TEXT = ("a value of this source written into a column of the target type is not proven: a required cell of the "
-              "write set (each required value written by INSERT and by UPDATE) is missing or fails ("
-              "finish)")
-EDGE_TEXT = ("an implicit conversion of this source to the target type in this context is not proven: no required "
-             "cell measures the context (the required cells measure CAST, TRY_CAST and the writes"
-             "finish)")
-
-
 def _bounds_cut(out, tc, summary, required=None, checker=None, base=None):
-    """Step 1 of the bounds design: every entry of a ``_bounds_pair`` is refused, except, with a required index, its
+    """The cut of the bounds pairs: every entry of a ``_bounds_pair`` is refused, except, with a required index, its
     CAST and TRY_CAST read entries (the required rule decided them). With a ``RequiredCheck``, each bounds family pair
     of the base gets on each engine a refusal floor (mode ``ANY``, ``SHAPE_ANY``)
     of every syntax class but CAST and TRY_CAST, so that no context and no write falls back to the CAST entry; and
@@ -2277,7 +2258,7 @@ def _bounds_cut(out, tc, summary, required=None, checker=None, base=None):
             continue
         out[key] = tc.Conversion(**dict(_fields(entry), recipe=tc.RECIPE_REFUSE, validation=BOUNDS_TEXT,
                                         failure="refuse", copies=0, evidence=(BOUNDS_SCOPE,)))
-        summary["refuse (bounds and grid not proven: the bounds design, step 1)"] += 1
+        summary["refuse (bounds and grid not proven)"] += 1
     if checker is None:
         return
     base = base or {}
@@ -2289,8 +2270,7 @@ def _bounds_cut(out, tc, summary, required=None, checker=None, base=None):
                 key = (source, target, engine, tc.ANY, syntax)
                 if syntax in REQUIRED_SYNTAXES or key in out and out[key].recipe == tc.RECIPE_REFUSE:
                     continue
-                out[key] = _refuse_entry(tc, key, tc.SHAPE_ANY, (REQUIRED_REFUSED,),
-                                         WRITE_TEXT if syntax == WRITE_SYNTAX else EDGE_TEXT)
+                out[key] = _refuse_entry(tc, key, tc.SHAPE_ANY, (REQUIRED_REFUSED,), tc.UNTESTED)
                 summary["refuse floor of a bounds pair (%s)" % ("the write set" if syntax == WRITE_SYNTAX
                                                                  else "a context without required cells")] += 1
             for entry in _write_entries(tc, checker, source, target, engine, base):
@@ -2303,7 +2283,7 @@ def _planned_write_cut(out, tc, summary, checker, base):
     """The "assign" entry of the base of a
     ``required_pair`` that is no ``_bounds_pair`` (a native or later write: decimal, bigint or money into real or
     float, an int into decimal, a number into bit) certified with no evidence. With a ``RequiredCheck`` each such entry
-    is refused (``REQUIRED_REFUSED``, ``WRITE_TEXT``), also an entry with a ``param_domain``,
+    is refused (``REQUIRED_REFUSED``), also an entry with a ``param_domain``,
     and ``_write_entries`` adds an entry per shape with its recipe (the measured write) where the write keys of the
     shape are complete."""
     held = sorted({(e.source, e.target_type, e.engine) for e in base.values()
@@ -2313,7 +2293,7 @@ def _planned_write_cut(out, tc, summary, checker, base):
         for key, entry in list(out.items()):
             if (entry.source, entry.target_type, entry.engine, entry.syntax) == (source, target, engine, WRITE_SYNTAX) \
                     and entry.recipe != tc.RECIPE_REFUSE:
-                out[key] = _refuse_entry(tc, key[:5], entry.shape, (REQUIRED_REFUSED,), WRITE_TEXT)
+                out[key] = _refuse_entry(tc, key[:5], entry.shape, (REQUIRED_REFUSED,), tc.UNTESTED)
                 summary["refuse assign entry of a planned pair (the write set certifies its shapes)"] += 1
         for entry in _write_entries(tc, checker, tc.type_family(source), tc.type_family(target), engine, base,
                                     measured=(tc.RECIPE_NATIVE, tc.RECIPE_LATER)):
@@ -2358,7 +2338,7 @@ def _write_entries(tc, checker, source, target, engine, base, measured=()):
 
 
 class RequiredCheck:
-    """The required-cell rule of ``allowlist_entries`` (the bounds design, step 4): ``index`` {required key: [cell]}
+    """The required-cell rule of ``allowlist_entries``: ``index`` {required key: [cell]}
     (``required_index``), ``rows`` the measured cells {id: row}. A key is complete on an engine when each of its
     required cells is in the measurement with the T-SQL of the generator, certifies on that engine
     (``certify_status``, or ``refused_raise``: a raise of the model refused with the SQL Server message), has the
@@ -2492,9 +2472,9 @@ def allowlist_entries(measured, base, tc, loud=LOUD_DEFAULT, details=None, requi
     """(entries, summary) of a new conversion table: ``measured`` {id: cell row}, ``base`` {key: Conversion},
     ``tc`` the module tsql_convert, ``loud`` the LOUD rule (``LOUD_RULES``), ``details`` a dict that gets the lists
     of the context defects, the literal defects, the LOUD pairs, the implicit evidence and the required-cell
-    problems, ``required`` the required index (``required_index``; ``allowlist`` always passes it: None keeps step 1
-    of the bounds design, every entry of a ``_bounds_pair`` refused, and certifies the other pairs from the cells
-    that pass). Raises ``JudgeGap`` for an ERR_CLASS cell. See the module text for the rules."""
+    problems, ``required`` the required index (``required_index``; ``allowlist`` always passes it: None refuses every
+    entry of a ``_bounds_pair`` and certifies the other pairs from the cells that pass). Raises ``JudgeGap`` for an
+    ERR_CLASS cell. See the module text for the rules."""
     details = details if details is not None else {}
     for name in ("context_defects", "literal_defects", "loud_pairs", "implicit_defects", "required_problems",
                  "required_refusals"):
@@ -2659,7 +2639,7 @@ def _required_mark(planned, count):
 def required_mark(entry):
     """(state, count) of the required mark of a table entry (``Conversion``): ("certified", cells) for an entry that
     complete required cells certify, ("refused", None) for an entry that the required rule refused, (None, None)
-    for an entry without the mark (a pair outside the rule, or a table written before step 4)."""
+    for an entry without the mark (a pair outside the rule, or a table written before the rule)."""
     first = entry.evidence[0] if entry is not None and entry.evidence else ""
     if not first.startswith(REQUIRED_MARK):
         return None, None
@@ -2725,11 +2705,15 @@ def allowlist(args):
     base_path = Path(args.allow_base) if args.allow_base else tc.ALLOW_PATH
     out_path = Path(args.allow_out) if args.allow_out else base_path
     base = tc.load_allow(base_path)
-    digest = hashlib.sha256(base_path.read_bytes()).hexdigest()
+    digest = allow_digest(base_path)
     measured, labels = {}, []
     for path in [p for p in args.measured.split(",") if p]:
         meta, rows = load(path)
-        if meta.get("allow_sha256") and meta["allow_sha256"] != digest:
+        if not meta.get("allow_sha256"):
+            print("allowlist: %s does not name the table of its measurement (no allow_sha256 in its meta): measure "
+                  "again" % path, file=sys.stderr)
+            return 2
+        if meta["allow_sha256"] != digest:
             print("allowlist: %s was measured with the table %s, not with --allow-base %s (%s): measure with the base "
                   "installed, or name the table of the measurement" % (path, meta["allow_sha256"][:12], base_path,
                                                                         digest[:12]), file=sys.stderr)
@@ -2790,6 +2774,7 @@ def main(argv=None):
         print("%d cells" % len(found), file=sys.stderr)
         return 0
     if args.static:
+        use_code(args.code)
         return 1 if static_run([(c["id"], c["tsql"]) for c in cell_set(args.set, only)],
                                "write" if args.set == "required-write" else "read", args.code, args.out) else 0
     if args.measure:

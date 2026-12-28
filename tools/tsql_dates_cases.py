@@ -1,42 +1,37 @@
 #!/usr/bin/env python3
-"""Generate the finish cases of the date rules.
-
-usage: python tools/tsql_dates_cases.py [--write] [--record] [--rerecord] [--list] [--only PREFIX]
-                                        [--env-dir DIR] [--db-prefix NAME]
+"""Generate the dates cases of the corpus.
 
 Each class of inputs that an earlier version got wrong (a NULL date in every CONVERT style, every fraction length of
-every
-date type, PARSE under every culture, ...) is a function here that makes one case per member of the class, from the
-tables of ``tsql_dates.py`` where the rule has one. A case expects, per target, what its class row says: the SQL
-Server rows (equal rows on the target), or a declared refusal (``refuse``). ``--write`` puts the cases into
-``tools/tsql_dates_cases.json`` (ids ``t3r<round>_*``; a case keeps its recorded SQL Server result when its T-SQL and
-check query did not change). ``--record`` runs every case without a result on SQL Server 2022 (``--rerecord``: every
-case) in the private database ``<db-prefix>_dates`` (fixture and dates extras, as ``check_tsql_engines.py`` builds
-it; ``--build-db`` builds it first on SQL Server) and writes ``mssql_result`` (and ``mssql_check`` for the check
-query of a write) in the probe format. Then ``tools/tsql_corpus_from_probe.py`` adds the cases to
-``tsql_corpus/dates.json`` and ``check_tsql_engines.py --only <ids>`` proves them on Oracle and PostgreSQL. Run it
-with the probe venv (sqlglot 30.23.0, pymssql). The fixture is synthetic: no real data.
+every date type, PARSE under every culture, ...) is a function here that makes one case per member of the class, from
+the date tables of the translator where the rule has one. A case expects, per target, what its class row says: the SQL
+Server rows (equal rows on the target), or a declared refusal (``refuse``).
+
+A case keeps the SQL Server result of tests/tsql_corpus/dates.json while its T-SQL and its check query do not change.
+The fixture is synthetic: no real data.
 """
-import argparse
-import json
 import re
 import sys
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(TOOL_DIR))
-sys.path.insert(1, str(TOOL_DIR / "tests" / "engines"))
-CASES_FILE = TOOL_DIR / "tools" / "tsql_dates_cases.json"
-ABOUT = ("Finish cases of the date rules (tools/tsql_corpus_from_probe.py adds them after the dates probe cases). "
-         "mssql_result / mssql_check are the SQL Server 2022 results, written by tools/tsql_dates_cases.py --record.")
+sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+import corpus_cases
+
+from tsql_translator.tsql_date_format import (CLOCK_STYLES, DATE_STYLES, ISDATE_VALUE_KINDS, NO_DATE_STYLES,
+                                              STANDARD_FORMATS, TIME_STYLES)
+from tsql_translator.tsql_date_nodes import DATEADD_FINEST, DATETRUNC_FINEST, TIME_OF_DAY_PARTS, _finer_than
+from tsql_translator.tsql_date_parse import NetRefused, net_parse
+from tsql_translator.tsql_date_text import FRACTION_DIGITS, MILLI_DIGITS, _net_branches, fit
+
 EQUAL = {}
 
 
 def case(cid, tsql, rules, why, check=None, oracle=None, postgres=None, both=None, clock=False):
     """One case: ``oracle`` / ``postgres`` / ``both`` give the expectation of a target (refuse, warnings, known);
     an empty expectation means equal rows with SQL Server. ``clock``: the SQL Server result holds the date of the run
-    (``--record`` writes that date as ``mssql_clock``; the engine harness compares the reference with the date of its
-    own run)."""
+    (``--record`` writes that date as ``clock_date``; the engine check compares the reference with the date of its own
+    run)."""
     ora = dict(both or EQUAL, **(oracle or {}))
     pg = dict(both or EQUAL, **(postgres or {}))
     out = {"category": "dates", "id": cid, "tsql": tsql, "rules": sorted(set(rules)), "why": why,
@@ -51,14 +46,14 @@ def case(cid, tsql, rules, why, check=None, oracle=None, postgres=None, both=Non
 
 # -- B1: a NULL date in every CONVERT style ---------------------------------------------------------------------------
 
-def b1_style_null_cases(tsql_dates):
+def b1_style_null_cases():
     """Oracle || ignores NULL, so a style built with || gave '   ' for a NULL date. The class is every
     style of the D16 table on a NULL value of each date type (date, datetime2(3), datetime), also in IS NULL and
     COALESCE; non-NULL rows of the same columns keep their text."""
     out = []
-    styles = sorted(set(tsql_dates.DATE_STYLES) | set(tsql_dates.TIME_STYLES) | set(tsql_dates.CLOCK_STYLES))
+    styles = sorted(set(DATE_STYLES) | set(TIME_STYLES) | set(CLOCK_STYLES))
     for style in styles:
-        date_ok = style not in tsql_dates.NO_DATE_STYLES
+        date_ok = style not in NO_DATE_STYLES
         cols = ["CONVERT(varchar(40), t, %d) AS b" % style, "CONVERT(varchar(40), dtm, %d) AS c" % style,
                 "CASE WHEN CONVERT(varchar(40), t, %d) IS NULL THEN 1 ELSE 0 END AS tn" % style,
                 "COALESCE(CONVERT(varchar(40), dtm, %d), 'no date') AS cz" % style]
@@ -111,17 +106,17 @@ def _fraction(sep, length):
     return (sep + DIGITS[:length]) if length else ""
 
 
-def _fraction_ok(tsql_dates, type_text, sep, length, form):
-    """True when SQL Server reads the fraction (FRACTION_DIGITS / MILLI_DIGITS of tsql_dates)."""
+def _fraction_ok(type_text, sep, length, form):
+    """True when SQL Server reads the fraction (FRACTION_DIGITS / MILLI_DIGITS)."""
     if length == 0:
         return True
     if sep == ":":
-        return form != "isot" and length <= tsql_dates.MILLI_DIGITS
+        return form != "isot" and length <= MILLI_DIGITS
     new = not type_text.startswith(("datetime(", "smalldatetime")) and type_text not in ("datetime", "smalldatetime")
-    return length <= tsql_dates.FRACTION_DIGITS["new" if new else "old"]
+    return length <= FRACTION_DIGITS["new" if new else "old"]
 
 
-def fraction_cases(tsql_dates):
+def fraction_cases():
     """8 or 9 fraction digits gave a silent NULL or R50, and a text
     column with ':mmm' milliseconds gave NULL. The class: every fraction length (0 to 10 after '.', 1 to 4 after
     ':') x every text form x every date/time type, as a TRY_CAST literal, a CAST literal (R50 where SQL Server raises
@@ -136,7 +131,7 @@ def fraction_cases(tsql_dates):
                 cols = ", ".join("TRY_CAST('%s' AS %s) AS c%d" % (text, t, i) for i, t in enumerate(FRACTION_TYPES))
                 out.append(case("f_try_%s" % tag, "SELECT %s %s" % (cols, ONE_ROW), ["L01"],
                                 "F: TRY_CAST of the text '%s' to every date/time type" % text))
-                ok = [t for t in FRACTION_TYPES if _fraction_ok(tsql_dates, t, sep, length, form)]
+                ok = [t for t in FRACTION_TYPES if _fraction_ok(t, sep, length, form)]
                 bad = [t for t in FRACTION_TYPES if t not in ok]
                 if ok:
                     cols = ", ".join("CAST('%s' AS %s) AS c%d" % (text, t, i) for i, t in enumerate(ok))
@@ -218,17 +213,17 @@ PARSE_CONTEXTS = [("us", "", None), ("gb", "SET LANGUAGE british; ", None), ("en
                   ("engb", "", "en-GB")]
 
 
-def _parse_outcome(tsql_dates, text, order, type_text):
-    """'value', 'null' or 'refuse' of a PARSE literal (the NET_FORMS table of tsql_dates)."""
+def _parse_outcome(text, order, type_text):
+    """'value', 'null' or 'refuse' of a PARSE literal (the NET_FORMS table)."""
     kind = type_text.split("(")[0]
     try:
-        moment = tsql_dates.net_parse(text, order, kind)
-    except tsql_dates.NetRefused:
+        moment = net_parse(text, order, kind)
+    except NetRefused:
         return "refuse"
     if moment is None:
         return "null"
     digits = int(type_text[type_text.index("(") + 1:-1]) if "(" in type_text else {"datetime": 3}.get(kind, 7)
-    return "value" if tsql_dates.fit(moment, kind, digits) is not None else "null"
+    return "value" if fit(moment, kind, digits) is not None else "null"
 
 
 CLOCK_TEXT = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s*[AP]M)?\s*$", re.I)
@@ -240,19 +235,18 @@ def _clock(text, types):
     return bool(CLOCK_TEXT.match(text)) and any(not t.startswith("time") for t in types)
 
 
-def _column_branch(tsql_dates, text, order, kind):
+def _column_branch(text, order, kind):
     """The branch kind of the PARSE column parse for ``text``, or None (the target raises: fail closed)."""
-    import re
     s = text.strip(" ")
     if s == "":
         return "null"
-    for rx, branch in tsql_dates._net_branches(order, kind):
+    for rx, branch in _net_branches(order, kind):
         if re.search(rx, s.upper()):
             return branch
     return None
 
 
-def parse_cases(tsql_dates):
+def parse_cases():
     """PARSE / TRY_PARSE read yyyy-m-d under en-GB as year, day, month,
     and followed the CONVERT rules (yyyymmdd, '' and a time alone gave a value). The class: every text form of the
     measured .NET table (NET_FORMS) x every culture context (session us_english, session british, USING 'en-US',
@@ -265,7 +259,7 @@ def parse_cases(tsql_dates):
         for tag, prefix, culture in PARSE_CONTEXTS:
             order = "dmy" if tag in ("gb", "engb") else "mdy"
             using = " USING '%s'" % culture if culture else ""
-            outcome = {t: _parse_outcome(tsql_dates, text, order, t) for t in PARSE_TYPES}
+            outcome = {t: _parse_outcome(text, order, t) for t in PARSE_TYPES}
             ok = [t for t in PARSE_TYPES if outcome[t] != "refuse"]
             if ok:
                 cols = ", ".join("TRY_PARSE('%s' AS %s%s) AS c%d" % (q, t, using, i) for i, t in enumerate(ok))
@@ -291,7 +285,7 @@ def parse_cases(tsql_dates):
                         % (text, tag, nulls[0]), both={"refuse": "R50"}))
             if tag in ("us", "enus", "engb") and len(text) <= 40:
                 kinds = ["date", "datetime2(3)", "time(3)"]
-                branches = [_column_branch(tsql_dates, text, order, k.split("(")[0]) for k in kinds]
+                branches = [_column_branch(text, order, k.split("(")[0]) for k in kinds]
                 cols = ", ".join("TRY_PARSE(s AS %s%s) AS c%d" % (k, using, i) for i, k in enumerate(kinds))
                 expect = {}
                 if any(b is None for b in branches):
@@ -316,13 +310,13 @@ FORMAT_CUSTOM = ["hh:mm tt", "h:mm:ss tt", "dd/MM/yyyy", "MMM d, yyyy", "dddd", 
 FORMAT_ROWS = "FROM calendar WHERE day_offset BETWEEN -60 AND 10 ORDER BY cal_date"
 
 
-def format_cases(tsql_dates):
+def format_cases():
     """FORMAT without a culture used en-US under SET LANGUAGE british, and the
     culture '' gave en-US where SQL Server raises Msg 9818. The class: every standard pattern of STANDARD_FORMATS
     and the culture-sensitive custom patterns x every culture context (session us_english, session british,
     'en-US', 'en-GB', 'EN-gb') x date, datetime2 and datetime values; the cultures '' and 'invariant' are R36."""
     out = []
-    patterns = sorted(set(tsql_dates.STANDARD_FORMATS["us"]) | set(tsql_dates.STANDARD_FORMATS["gb"])) + FORMAT_CUSTOM
+    patterns = sorted(set(STANDARD_FORMATS["us"]) | set(STANDARD_FORMATS["gb"])) + FORMAT_CUSTOM
     for tag, prefix, culture in FORMAT_CONTEXTS:
         arg = ", '%s'" % culture if culture else ""
         for column in ("cal_date", "dt2", "dt"):
@@ -358,7 +352,7 @@ def _type_parts(type_text):
                                      {"datetime": 3, "datetime2": 7}.get(type_text, 0))
 
 
-def silent_cases(tsql_dates):
+def silent_cases():
     """The inputs that gave a silent wrong result in the date module, each as a class:
     Msg 9810 / 8114 / 281 / 8116 of the type table: DATEADD, DATETRUNC, CONVERT styles and ISDATE
     (DATEADD of a part finer than the datetime2 precision rounds; smalldatetime + seconds rounds to the minute),
@@ -372,9 +366,9 @@ def silent_cases(tsql_dates):
         tag = type_text.replace("(", "").replace(")", "")
         ok, bad = [], []
         for part in PARTS:
-            finest = tsql_dates.DATEADD_FINEST.get(kind)
-            refused = (kind == "date" and part in tsql_dates.TIME_OF_DAY_PARTS) or \
-                (finest is not None and tsql_dates._finer_than(part, finest, kind, digits))
+            finest = DATEADD_FINEST.get(kind)
+            refused = (kind == "date" and part in TIME_OF_DAY_PARTS) or \
+                (finest is not None and _finer_than(part, finest, kind, digits))
             (bad if refused else ok).append(part)
         cols = ", ".join("DATEADD(%s, 1, %s) AS %s" % (p, value, p) for p in ok)
         out.append(case("x_dateadd_%s" % tag, "SELECT %s %s" % (cols, ONE_ROW), ["D02", "D03"],
@@ -385,7 +379,7 @@ def silent_cases(tsql_dates):
                 both={"refuse": "R25"}))
         ok, bad = [], []
         for part in TRUNC_PARTS:
-            refused = tsql_dates._finer_than(part, tsql_dates.DATETRUNC_FINEST.get(kind), kind, digits)
+            refused = _finer_than(part, DATETRUNC_FINEST.get(kind), kind, digits)
             (bad if refused else ok).append(part)
         if kind != "datetimeoffset":
             cols = ", ".join("DATETRUNC(%s, %s) AS %s" % (p, value, p) for p in ok)
@@ -395,14 +389,14 @@ def silent_cases(tsql_dates):
                 out.append(case("x_datetrunc_%s_%s" % (tag, part), "SELECT DATETRUNC(%s, %s) AS a %s" % (
                     part, value, ONE_ROW), ["D12"], "DATETRUNC(%s) of %s raises Msg 9810" % (part, type_text),
                     both={"refuse": "R25"}))
-        if kind in tsql_dates.ISDATE_VALUE_KINDS:
+        if kind in ISDATE_VALUE_KINDS:
             out.append(case("x_isdate_%s" % tag, "SELECT ISDATE(%s) AS a %s" % (value, ONE_ROW), ["D20"],
                             "ISDATE of a %s value is 1" % type_text))
         else:
             out.append(case("x_isdate_%s" % tag, "SELECT ISDATE(%s) AS a %s" % (value, ONE_ROW), ["D20"],
                             "ISDATE of a %s value raises Msg 8116" % type_text,
                             both={"refuse": "R25"}))
-    for style in sorted(tsql_dates.NO_DATE_STYLES):
+    for style in sorted(NO_DATE_STYLES):
         out.append(case("x_style_%03d_date" % style, "SELECT CONVERT(varchar(30), cal_date, %d) AS a %s" % (
             style, ONE_ROW), ["D16"], "CONVERT style %d of a date raises on SQL Server" % style,
             both={"refuse": "R25"}))
@@ -485,9 +479,7 @@ def silent_cases(tsql_dates):
     # FORMAT of a number with a date-like pattern goes to S16, never to a date TO_CHAR
     out.append(case("x_format_number_d", "SELECT product_id, FORMAT(product_id, 'D3') AS a FROM products WHERE "
                     "product_id IN (1, 2) ORDER BY product_id", ["D18", "S16"],
-                    "FORMAT(int, 'D3') is a number pattern (S16 translates it)",
-                    both={"skip": "needs S16 (P2): until it lands the NumberToStr fails loudly (check_tsql holds "
-                                  "the translation)"}))
+                    "FORMAT(int, 'D3') is a number pattern (S16 translates it)"))
     return out
 
 
@@ -616,7 +608,7 @@ NET_OUT_OF_RANGE = [("2079-06-06 23:59:30", "smalldatetime rounds past 2079-06-0
 NET_TYPES = ["date", "datetime", "datetime2(3)", "datetime2", "time(3)", "time(6)"]
 
 
-def net_parse_cases(tsql_dates):
+def net_parse_cases():
     """PARSE / TRY_PARSE of a text column AS datetime rounded twice on PostgreSQL (3
     digits, then the grid), and AS date it lost the .NET carry into the next day. N3: TRY_PARSE to smalldatetime was
     refused (SQL Server gives a value). The class: texts with 4 to 8 fraction digits around the grid steps, the
@@ -637,8 +629,8 @@ def net_parse_cases(tsql_dates):
         out.append(case("n2_lit%02d" % n, "SELECT %s %s" % (cols, ONE_ROW), ["D19"],
                         "TRY_PARSE of the literal '%s' to every type" % text))
     for n, (text, why) in enumerate(NET_FRACTIONS + NET_OUT_OF_RANGE):
-        moment = tsql_dates.net_parse(text, "mdy", "smalldatetime")
-        raises = moment is not None and tsql_dates.fit(moment, "smalldatetime", 0) is None
+        moment = net_parse(text, "mdy", "smalldatetime")
+        raises = moment is not None and fit(moment, "smalldatetime", 0) is None
         out.append(case("n3_litsdt%02d" % n, "SELECT TRY_PARSE('%s' AS smalldatetime) AS a %s" % (text, ONE_ROW),
                         ["D19"], "TRY_PARSE of '%s' AS smalldatetime %s" % (
                             text, "raises Msg 6521 (out of range, also in TRY_PARSE)" if raises else "(%s)" % why),
@@ -777,8 +769,8 @@ def reported_input_cases():
     return out
 
 
-def review_cases(tsql_dates):
-    return stamp_cases() + net_parse_cases(tsql_dates) + reported_input_cases()
+def review_cases():
+    return stamp_cases() + net_parse_cases() + reported_input_cases()
 
 
 # -- D1 and D2 ---------------------------------------------------------------
@@ -1013,13 +1005,13 @@ def number_style_cases():
     """CONVERT(varchar, <number>, style) got SQLGlot's date masks (an
     error on both targets). The class: an int, bigint, decimal and bit value (column and literal) in every style
     class (SQL Server ignores the style: the plain conversion), a money and a float value (their number styles:
-    commas, 4 digits, scientific notation; refused R25)."""
+    commas, 4 digits, scientific notation; the float styles are refused R25)."""
     out = []
     for key, value, table in NUMBER_STYLE_VALUES:
         cols = ", ".join("CONVERT(varchar(40), %s, %d) AS s%d" % (value, style, style) for style in NUMBER_STYLES)
         source = ("FROM %s ORDER BY 1" % table) if table else ONE_ROW
         first = "%s, " % value if table else ""
-        refused = key.startswith(("money", "float"))
+        refused = key.startswith("float")
         out.append(case("f1_style_%s" % key, "SELECT %s%s %s" % (first, cols, source), ["D16"],
                         "CONVERT(varchar, %s, style) of a %s value" % (value, key),
                         both={"refuse": "R25"} if refused else None))
@@ -1054,7 +1046,7 @@ def dateadd_count_cases():
     return out
 
 
-def audit_cases(tsql_dates):
+def audit_cases():
     return moment_cases() + parse_number_cases() + number_style_cases() + dateadd_count_cases()
 
 
@@ -1214,7 +1206,8 @@ def text_cases():
                     "CAST('13:45:10' AS time(5))) AS varchar(30)) AS b, CAST(COALESCE(CAST(NULL AS time(4)), "
                     "CAST('13:45:10' AS time(4))) AS varchar(30)) AS c, CAST(TIMEFROMPARTS(13, 45, 10, 5, 1) AS "
                     "varchar(20)) AS d %s" % ONE_ROW, ["D23", "D11", "D15"],
-                    "the digits of a time value are those of its type (CASE: the larger, ISNULL: the first)"))
+                    "the digits of a time value are those of its type (CASE: the larger, ISNULL: the first)",
+                    oracle={"refuse": "R25"}))
     out.append(case("d4_funcs", "SELECT CAST(DATETIME2FROMPARTS(2024, 2, 29, 13, 45, 10, 5, 2) AS varchar(30)) "
                     "AS a, CAST(DATEFROMPARTS(2024, 2, 29) AS varchar(20)) AS b, CAST(SMALLDATETIMEFROMPARTS(2024, 2, "
                     "9, 1, 5) AS varchar(20)) AS c, CAST(DATETIMEFROMPARTS(2024, 2, 29, 13, 45, 10, 997) AS "
@@ -1293,8 +1286,7 @@ def text_cases_2():
         cols = ", ".join("CAST(CAST('%s' AS %s) AS varchar(40)) AS %s" % (text, t, c) for t, c in
                          (("datetimeoffset", "a"), ("datetimeoffset(3)", "b"), ("datetimeoffset(0)", "c")))
         cols += ", CAST(TRY_CAST('%s' AS datetimeoffset(2)) AS varchar(40)) AS d" % text
-        pg = {"known": "pg_precision", "warnings": ["W09"]} if _pg_seventh("datetimeoffset", text.split(" -")[0]) \
-            else None
+        pg = {"warnings": ["W09"]} if _pg_seventh("datetimeoffset", text.split(" -")[0]) else None
         out.append(case("f2_dto_%s" % tag, "SELECT %s %s" % (cols, ONE_ROW), ["D22", "D23", "L01"],
                         "the datetimeoffset text '%s' keeps its offset" % text, postgres=pg))
     out.append(case("f2_dto_dmy", "SET DATEFORMAT dmy; SELECT CAST(CAST('01/02/2024 13:05 +08:00' AS datetimeoffset) "
@@ -1315,98 +1307,12 @@ def text_cases_2():
 
 
 GENERATORS = [b1_style_null_cases, fraction_cases, parse_cases, format_cases, silent_cases, review_cases,
-              audit_cases, lambda tsql_dates: text_cases() + text_cases_2()]
+              audit_cases, text_cases, text_cases_2]
 
 
-# -- SQL Server references ---------------------------------------------------------------------------------------------
-
-def record(cases, args):
-    import check_tsql_engines as cte
-    import tsql_engine as eng
-    if args.env_dir:
-        eng.set_env_dir(args.env_dir)
-    names = cte.Names(args.db_prefix)
-    db = names.private("probe_dates", "dates")
-    if args.build_db:
-        eng.create_db("mssql", db, drop_first=True)
-        eng.load_fixture("mssql", db)
-        eng.load_extras("mssql", db, "dates")
-    done = 0
-    try:
-        for item in cases:
-            if item.get("mssql_result") is not None and not args.rerecord:
-                continue
-            ref, ref_chk = cte.go("mssql", item["tsql"], item.get("check"), db)
-            item["mssql_result"] = _probe_format(ref)
-            if item.get("clock"):
-                today, _ = cte.go("mssql", cte.CLOCK_QUERY, None, db)
-                item["mssql_clock"] = str(today["rows"][0][0]).strip() if today.get("ok") and today.get("rows") \
-                    else None
-            if item.get("check"):
-                item["mssql_check"] = _probe_format(ref_chk) if ref_chk is not None else None
-                if ref_chk is not None and not ref_chk.get("ok") and item["mssql_result"]["error"] is None:
-                    # the error of the check query is the error of the case (the probe format has one error)
-                    item["mssql_result"]["error"] = item["mssql_check"]["error"]
-            done += 1
-    finally:
-        eng.close_all()
-    return done
-
-
-def _probe_format(result):
-    if result is None:
-        return None
-    if not result.get("ok"):
-        return {"columns": None, "rows": None, "row_count": None, "affected": None,
-                "error": (result.get("error") or "error")[:300]}
-    return {"columns": result.get("columns"), "rows": result.get("rows"), "row_count": result.get("row_count"),
-            "affected": result.get("affected"), "error": None}
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--write", action="store_true")
-    parser.add_argument("--record", action="store_true")
-    parser.add_argument("--rerecord", action="store_true")
-    parser.add_argument("--build-db", action="store_true")
-    parser.add_argument("--list", action="store_true")
-    parser.add_argument("--only", help="only the cases whose id starts with this prefix (with --record)")
-    parser.add_argument("--env-dir")
-    parser.add_argument("--db-prefix", default="tsqlt")
-    args = parser.parse_args(argv)
-    from tsql_translator import tsql_dates
-    cases = []
-    for make in GENERATORS:
-        cases += make(tsql_dates)
-    ids = [c["id"] for c in cases]
-    if len(ids) != len(set(ids)):
-        raise SystemExit("duplicate case ids: %s" % sorted({i for i in ids if ids.count(i) > 1}))
-    doc = json.loads(CASES_FILE.read_text(encoding="utf-8")) if CASES_FILE.exists() else \
-        {"format": 1, "about": ABOUT, "cases": []}
-    old = {c["id"]: c for c in doc["cases"]}
-    for item in cases:
-        before = old.get(item["id"])
-        if before and before["tsql"] == item["tsql"] and before.get("check") == item.get("check"):
-            item["mssql_result"] = before.get("mssql_result")
-            if item.get("check"):
-                item["mssql_check"] = before.get("mssql_check")
-            if item.get("clock") and before.get("mssql_clock"):
-                item["mssql_clock"] = before["mssql_clock"]
-        else:
-            item["mssql_result"] = None
-    if args.list:
-        for item in cases:
-            print(item["id"], "|", item["tsql"], "|", item.get("check") or "")
-    if args.record or args.rerecord:
-        chosen = [c for c in cases if not args.only or c["id"].startswith(args.only)]
-        print("recorded: %d" % record(chosen, args))
-    missing = [c["id"] for c in cases if c.get("mssql_result") is None]
-    if args.write:
-        doc = {"format": 1, "about": ABOUT, "cases": cases}
-        CASES_FILE.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    print("dates finish cases: %d (%d without a SQL Server result)" % (len(cases), len(missing)))
-    return 0
+def all_cases():
+    return [item for make in GENERATORS for item in make()]
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(corpus_cases.run(corpus_cases.OWNERS["dates"], all_cases, __doc__))

@@ -23,6 +23,7 @@ DATA_PATH = TOOL_DIR / "tsql_translator" / "tsql_facts_data.py"
 FORMAT = 1
 FIELDS = ("target", "family", "field", "source", "result", "msg", "evidence", "rule")
 BOUND_FIELDS = ("min", "max", "error_below", "error_above")
+TOO_LONG = ("cut", "star", "error")
 HEADER = ('"""Target-type facts of the T-SQL translator: generated data, read by ``tsql_facts``.\n\n'
           'Written by ``tools/tsql_target_facts.py --write`` from the SQL Server facts in '
           '``tools/tsql_target_facts.json``.\nChange the JSON and write it again, not this file: group gp of the static '
@@ -57,9 +58,21 @@ def fact_rows(data):
                     rows.append((target, family, field, str(first.get("fact", "")), str(value["value"]),
                                  first.get("msg"), ids, _rule(value)))
                 else:
-                    rows.append((target, family, field, "", "", _part_msg(value) if field == "part_1e" else None,
-                                 ids, _rule(value)))
+                    result, msg = "", None
+                    if field == "part_1e":
+                        msg = _part_msg(value)
+                    elif field == "truncation":
+                        result, msg = _truncation(target, family, value)
+                    rows.append((target, family, field, "", result, msg, ids, _rule(value)))
     return rows
+
+
+def _truncation(target, family, value):
+    too_long, msg = value.get("too_long"), value.get("msg")
+    if too_long not in TOO_LONG or isinstance(msg, int) != (too_long == "error"):
+        raise SystemExit("the truncation entry of %s from %s needs too_long (one of %s), and msg only for error"
+                         % (target, family, ", ".join(TOO_LONG)))
+    return too_long, msg
 
 
 def _part_msg(value):

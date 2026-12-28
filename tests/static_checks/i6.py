@@ -1,23 +1,8 @@
-"""Static checks of group i6 (no engine, no database).
+"""Static checks of the write matrix and its judge: an error of the check query, the parameter classes at their
+bounds, the cells that a planned write needs, dates on Oracle, and the scale of a result. No engine, no database.
 """
 
-import importlib
-import sys
-
-
-def _tool(env, name):
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module(name)
-
-
-def _engines(env):
-    path = str(env.tool_dir / "tests" / "engines")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module("check_tsql_engines")
-
+from .helpers import tool
 
 OVERFLOW_MSSQL = "Msg 8115: Arithmetic overflow error converting float to data type numeric."
 JUDGE_CASES = (
@@ -33,14 +18,14 @@ JUDGE_CASES = (
      "check: SyntaxError: syntax error at end", "postgres", "ERR_CLASS"),
     ("a PostgreSQL error of the statement itself", OVERFLOW_MSSQL, "NumericValueOutOfRange: numeric field overflow",
      "postgres", "PASS"),
-    ("a refused check query (no engine error)", OVERFLOW_MSSQL, "check refused: R25 the conversion table refuses it",
-     "postgres", "ERR_CLASS"),
+    ("a refused check query (no engine error)", OVERFLOW_MSSQL,
+     "check refused: R25 this conversion has no tested translation", "postgres", "ERR_CLASS"),
 )
 
 
 def judge_check_error(env):
-    matrix = _tool(env, "tsql_write_matrix")
-    engines = _engines(env)
+    matrix = tool("tsql_write_matrix")
+    engines = tool("check_tsql_engines")
     got = []
     for name, ref_error, got_error, target, want in JUDGE_CASES:
         status, detail = matrix.judge({"ok": False, "error": ref_error}, {"ok": False, "error": got_error}, None,
@@ -62,7 +47,7 @@ def judge_check_error(env):
 def class_bound_cover(env):
     from tsql_translator import tsql_convert as tc
     from .gq import _measured, _plain, _table, _state
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     cells = reads.required_cells()
     measured = {}
     for c in cells:
@@ -114,7 +99,7 @@ def class_bound_cover(env):
 def write_set(env):
     from tsql_translator import tsql_convert as tc
     from .gq import _measured, _plain, _table
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     writes = reads.required_write_cells()
     ids = [c["id"] for c in writes]
     others = (reads.PREFIX, reads.IMPLICIT_PREFIX, reads.HELD_PREFIX, reads.REQUIRED_PREFIX)
@@ -220,14 +205,14 @@ def oracle_date_writes(env):
     import json
     from tsql_translator import tsql_convert as tc
     from .gq import _measured, _table
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     writes = reads.required_write_cells()
     odate = reads.WRITE_ORACLE_DATE["datetime"]
     twin = {(c["source"], c["shape"], c["form"], c["tag"]): c for c in writes if c["column"] == odate}
     base = [c for c in writes if c["type"] == "datetime" and c["column"] == reads.write_column("datetime")]
     unpaired = [c["id"] for c in base if (c["source"], c["shape"], c["form"], c["tag"]) not in twin
                 or twin[(c["source"], c["shape"], c["form"], c["tag"])]["required"] != c["required"]]
-    env.check("G6-3: every write cell of datetime (%d) has a twin with the same key, value and form in the column "
+    env.check("every write cell of datetime (%d) has a twin with the same key, value and form in the column "
               "%s, and no other target type has that column" % (len(base), odate),
               base and not unpaired and len(twin) == len(base)
               and all(c["type"] == "datetime" for c in writes if c["column"] == odate), (len(twin), unpaired[:3]))
@@ -243,7 +228,7 @@ def oracle_date_writes(env):
     from tsql_translator import tsql_schema
     contexts = reads.static_contexts(tsql, tsql_schema, "write")
     ddl = {e: reads.write_table_ddl(e, tsql, contexts) for e in ("mssql", "postgres", "oracle")}
-    env.check("G6-3: the Oracle catalogue of the fixture holds each datetime column as DATE; the write table has the "
+    env.check("the Oracle catalogue of the fixture holds each datetime column as DATE; the write table has the "
               "datetime column as TIMESTAMP(3) (the translated DDL) and as DATE on Oracle, timestamp(3) twice on "
               "PostgreSQL, datetime twice on SQL Server",
               held and set(held) == {("DATE", "datetime")}
@@ -271,7 +256,7 @@ def oracle_date_writes(env):
     missing = [r for r in full if not (r.get("column") == odate and r["source"] == "int")]
     got = [assign(full, "int", "literal"), assign(lost, "float", "literal"), assign(lost, "int", "literal"),
            assign(missing, "int", "literal")]
-    env.check("G6-3 generator: complete write keys of both columns certify the Oracle assign entry of int into "
+    env.check("generator: complete write keys of both columns certify the Oracle assign entry of int into "
               "datetime; a KNOWN cell of the DATE column (fixture-date: the fraction lost) refuses the key of float "
               "into datetime; without the DATE column cells the key of int into datetime is refused",
               got[0] is not None and got[0][1:] == ("assign", "certified") and got[2] == got[0]
@@ -282,7 +267,7 @@ def oracle_date_writes(env):
 def scale_cover(env):
     from tsql_translator import tsql_convert as tc
     from .gq import _measured, _table
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     pairs = dict(reads.required_pairs()[:len(reads.REQUIRED_TARGETS)])
     uncovered, ends = [], []
     for target in reads.REQUIRED_TARGETS:
@@ -303,7 +288,7 @@ def scale_cover(env):
             for ps in ((high, 1), (high, high)):
                 if "decimal(%d,%d)" % ps not in pairs[target]:
                     ends.append((target, ps))
-    env.check("G6-4: for each target of the required cells, every member of each decimal source class has a measured "
+    env.check("for each target of the required cells, every member of each decimal source class has a measured "
               "source of its class with its scale behaviour (scale 0 or not, the bounds it passes, rounding at the "
               "exact scale of the target or not), and the least and the greatest scale of the widest precision of "
               "each band are sources", not uncovered and not ends, (len(uncovered), uncovered[:3], ends[:3]))
@@ -321,7 +306,7 @@ def scale_cover(env):
         entry = tc.lookup("decimal(38,38)", "datetime", "postgres", "read", "cast", table, "literal")
         return None if entry is None else (entry.recipe, reads.required_mark(entry)[0])
     got = [state(full), state([r for r in full if r["source"] != "decimal(38,38)"])]
-    env.check("G6-4 generator: the key of a decimal literal of class p29_38s1 to datetime holds the cells of "
+    env.check("generator: the key of a decimal literal of class p29_38s1 to datetime holds the cells of "
               "decimal(38,38); complete cells certify it, and without the decimal(38,38) cells it is refused",
               any(c["source"] == "decimal(38,38)" for c in cells) and got[0] is not None
               and got[0][1] == "certified" and got[1] is not None and got[1][0] == tc.RECIPE_REFUSE, got)
@@ -343,7 +328,7 @@ def fn03_keys(env):
     from tsql_translator import tsql
     from tsql_translator import tsql_schema
     from tsql_translator import tsql_convert as tc
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     index = reads.required_index(reads.required_cells())
     seed = {c.key: c for c in tc.seed_conversions()}
     looked = []
@@ -353,20 +338,19 @@ def fn03_keys(env):
         looked.append((tc.type_key(source), tc.type_key(target_type), engine, syntax, shape))
         return real(source, target_type, engine, mode, syntax, table, shape)
     before = tc.install(seed)
-    keys, missing, refused = set(), [], []
+    keys, missing, rejects = set(), [], []
     try:
         contexts = reads.static_contexts(tsql, tsql_schema, "read")
-        tc.lookup = recording
-        for text in FN03_CASES:
-            for target in env.targets:
-                del looked[:]
-                result = tsql.translate(text, contexts[target])
-                found = {(reads.required_key(s, t, shape, syntax), engine) for s, t, engine, syntax, shape in looked
-                         if s and t and tc.type_family(s) == "float" and tc.type_family(t) == "decimal"}
-                if not result.ok or not found:
-                    missing.append((text, target, result.ok))
-                keys |= found
-        tc.lookup = real
+        with env.patched("lookup", recording, "tsql_convert.py"):
+            for text in FN03_CASES:
+                for target in env.targets:
+                    del looked[:]
+                    result = tsql.translate(text, contexts[target])
+                    found = {(reads.required_key(s, t, shape, syntax), engine) for s, t, engine, syntax, shape in looked
+                             if s and t and tc.type_family(s) == "float" and tc.type_family(t) == "decimal"}
+                    if not result.ok or not found:
+                        missing.append((text, target, result.ok))
+                    keys |= found
         for key, engine in sorted(keys):
             cells = index.get(key) or []
             if not cells:
@@ -374,16 +358,15 @@ def fn03_keys(env):
             for c in cells:
                 result = tsql.translate(c["tsql"], contexts[engine])
                 if not result.ok:
-                    refused.append((c["id"], engine, result.refusal.message[:80]))
+                    rejects.append((c["id"], engine, result.refusal.message[:80]))
     finally:
-        tc.lookup = real
         tc.install(before)
-    env.check("FN-03: the cases look up %d required keys of float to decimal (with the engine), each with required "
+    env.check("the cases look up %d required keys of float to decimal (with the engine), each with required "
               "cells (literal, expression and column shapes, CAST and TRY_CAST)" % len(keys), keys and not missing,
               missing[:4])
-    env.check("FN-03: every required cell of those keys translates with the seed table on its engine (%d cells): a "
-              "measurement can certify the keys" % sum(len(index.get(k) or []) for k, _ in keys), not refused,
-              refused[:4])
+    env.check("every required cell of those keys translates with the seed table on its engine (%d cells): a "
+              "measurement can certify the keys" % sum(len(index.get(k) or []) for k, _ in keys), not rejects,
+              rejects[:4])
 
 
 CHECKS = [judge_check_error, class_bound_cover, write_set, oracle_date_writes, scale_cover, fn03_keys]

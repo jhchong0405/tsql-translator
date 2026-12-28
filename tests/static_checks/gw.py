@@ -1,4 +1,5 @@
-"""Static checks of group gw (no engine, no database).
+"""Static checks of real variables, of the fraction of PERCENTILE_CONT and its star columns, of the reads of a
+datetimeoffset text, of POWER of a decimal, and of the stored form of a bit column. No engine, no database.
 """
 
 import decimal
@@ -6,15 +7,13 @@ import math
 import sys
 from fractions import Fraction
 
+from . import source_index
+from .helpers import absent, refused, sql_of
 
 
 def _table_refusal(result):
     """True for a refusal of the conversion table of a source to real."""
-    return not result.ok and result.refusal.id == "R25" and "to float(24)" in result.refusal.message and (
-        "conversion table refuses it" in result.refusal.message or "not proven" in result.refusal.message)
-
-def _flat(sql):
-    return " ".join((sql or "").split())
+    return refused(result, "to float(24)") and refused(result, "no tested translation")
 
 
 def _facts(env):
@@ -32,55 +31,57 @@ def real_variable_target(env):
     source that the conversion table does not certify for real is refused by the table, never written as a double."""
     forms = {"oracle": "TO_BINARY_FLOAT(", "postgres": "AS REAL)"}
     for target in env.targets:
-        for text in ("DECLARE @v real = (SELECT AVG(unit_price) FROM products); SELECT @v AS v",
-                     "DECLARE @v real; SET @v = (SELECT MAX(product_id) FROM products); SELECT @v AS v",
-                     "DECLARE @v real; SELECT @v = unit_price FROM products WHERE product_id = 3; SELECT @v AS v",
-                     "DECLARE @v real = 2; SET @v = (SELECT COUNT(*) FROM products) * @v; SELECT @v AS v"):
+        for text, refusing in (
+                ("DECLARE @v real = (SELECT AVG(unit_price) FROM products); SELECT @v AS v", "oracle"),
+                ("DECLARE @v real; SET @v = (SELECT MAX(product_id) FROM products); SELECT @v AS v", None),
+                ("DECLARE @v real; SELECT @v = unit_price FROM products WHERE product_id = 3; SELECT @v AS v",
+                 "oracle"),
+                ("DECLARE @v real = 2; SET @v = (SELECT COUNT(*) FROM products) * @v; SELECT @v AS v", None)):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s is a binary32 value, or refused by the conversion table" % (target, text[:60]),
-                      (result.ok and (sql.startswith("SELECT TO_BINARY_FLOAT(") if target == "oracle"
-                                      else sql.endswith("AS REAL) AS v"))) or _table_refusal(result),
-                      result.refusal or sql)
+                      _table_refusal(result) if target == refusing else
+                      sql.startswith("SELECT TO_BINARY_FLOAT(") if target == "oracle" else
+                      sql.endswith("AS REAL) AS v"), result.refusal or sql)
         result = env.translate("DECLARE @v real; SELECT @v AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a NULL real variable is a binary32 NULL" % target, result.ok and (
             "TO_BINARY_FLOAT(NULL)" in sql if target == "oracle" else "CAST(NULL AS REAL)" in sql),
             result.refusal or sql)
         result = env.translate("DECLARE @v real = (SELECT MAX(rating) FROM products); SELECT @v AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a float value of a real variable is refused by the table or written as binary32" % target,
-                  (not result.ok and "conversion" in result.refusal.message) or forms[target] in sql,
+                  forms[target] in sql,
                   result.refusal or sql)
         result = env.translate("DECLARE @v float = (SELECT AVG(unit_price) FROM products); SELECT @v AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a float(53) variable stays a double" % target, result.ok and "REAL" not in sql
                   and "BINARY_FLOAT" not in sql, result.refusal or sql)
-    env.check("the interim refusal of a real variable is gone",
-              "the target would keep a double" not in env.source("tsql.py"))
+    found = [name for name in source_index.modules() if "the target would keep a double" in source_index.text_of(name)]
+    env.check("the interim refusal of a real variable is gone", not found, found)
 
 
 PERCENTILE = "SELECT %s(%s) WITHIN GROUP (ORDER BY x) OVER () AS p FROM (VALUES (10),(20)) t(x)"
 FRACTIONS_KEPT = ("CAST(1.1 AS decimal(2,0))", "3 / 2", "1 / 2", "0.5E0", "CAST(0.25 AS real)",
                   "CONVERT(decimal(3,2), 0.555)", "CAST(1.5 AS int)", "CAST(-0.5 AS int)", "CAST(1.004 AS decimal(3,2))",
                   "1 - 0.75E0", "CAST(1 AS decimal(5,2)) / 4")
+FRACTIONS_REFUSED = {("oracle", "CAST(0.25 AS real)")}
 FRACTIONS_RANGE = ("2 / 1.9999999", "2 / 1.99999999999", "TRY_CAST(300 AS tinyint)", "1.0 + 1", "CAST(5 AS "
                    "decimal(5,2)) / 4")
 FRACTIONS_UNFOLDED = ("SQRT(0.25)", "RAND()", "CONVERT(float, '0.5')")
 
 
 def percentile_fraction(env):
-    """The fraction is folded with the SQL
-Server types before P9 (``percentile_fractions``,
-    ``_typed_fraction``): CAST(1.1 AS decimal(2,0)) is 1 and 3 / 2 is 1 (PERCENTILE_CONT 20.0), 1 / 2 is 0 (10.0),
-    CONVERT(decimal(3,2), 0.555) is 0.56 (15.6), CAST(1.004 AS decimal(3,2)) is 1.00 (20.0); 2 / 1.9999999 is
-    1.000000050 (Msg 8727). A fraction that the fold does not evaluate is refused, not guarded at run time
-    (SQRT(0.25) and CONVERT(float, '0.5') give 15.0 on SQL Server: friction, by the decision)."""
+    """The fraction is folded with the SQL Server types before P9 (``percentile_fractions``, ``_typed_fraction``):
+    CAST(1.1 AS decimal(2,0)) is 1 and 3 / 2 is 1 (PERCENTILE_CONT 20.0), 1 / 2 is 0 (10.0), CONVERT(decimal(3,2),
+    0.555) is 0.56 (15.6), CAST(1.004 AS decimal(3,2)) is 1.00 (20.0); 2 / 1.9999999 is 1.000000050 (Msg 8727). A
+    fraction that the fold does not evaluate is refused, not guarded at run time (SQRT(0.25) and CONVERT(float, '0.5')
+    give 15.0 on SQL Server: friction, by the decision)."""
     for target in env.targets:
         for text in FRACTIONS_KEPT:
             result = env.translate(PERCENTILE % ("PERCENTILE_CONT", text), target)
             env.check("%s: PERCENTILE_CONT(%s) translates, or the conversion table refuses its real" % (target, text),
-                      result.ok or _table_refusal(result), result.refusal)
+                      _table_refusal(result) if (target, text) in FRACTIONS_REFUSED else result.ok, result.refusal)
         for text in FRACTIONS_RANGE:
             result = env.translate(PERCENTILE % ("PERCENTILE_CONT", text), target)
             env.check("%s: PERCENTILE_CONT(%s) is outside [0, 1] (Msg 8727)" % (target, text), not result.ok
@@ -94,23 +95,22 @@ Server types before P9 (``percentile_fractions``,
         result = env.translate(PERCENTILE % ("PERCENTILE_CONT", "1 / 0"), target)
         env.check("%s: PERCENTILE_CONT(1 / 0) is refused with the error of SQL Server" % target, not result.ok
                   and "Msg 8134" in result.refusal.message, result.refusal or result.sql)
-    env.check("the run-time guard of the fraction is gone", env.function("tsql_query.py", "_percentile_guard") is None
-              and env.function("tsql_query.py", "_constant_number") is None)
+    env.check("the run-time guard of the fraction is gone", absent("_percentile_guard") and absent("_constant_number"))
 
 
 STAR_FORMS = (
     ("SELECT *, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) OVER () AS p FROM (VALUES (10,1),(20,2)) t(x,[MiXeD])",
-     {"postgres": ('SELECT t__.x, t__."MiXeD", ', 'SELECT t.x, t."MiXeD", ', 't(x, "MiXeD")'),
-      "oracle": ("SELECT t__.x, t__.MiXeD, ", "SELECT t.x, t.MiXeD, ", "1 AS MiXeD")}),
+     {"postgres": ('SELECT t.x, t."MiXeD", ( SELECT', 'SELECT t.x, t."MiXeD", ARRAY_AGG(', 't(x, "MiXeD")'),
+      "oracle": ("SELECT t.x, t.MiXeD, CASE", "SELECT t.x, t.MiXeD, COUNT(", "1 AS MiXeD")}),
     ("SELECT *, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) OVER () AS p FROM (VALUES (10,1),(20,2)) t(x,[a b])",
-     {"postgres": ('SELECT t__.x, t__."a b", ', 'SELECT t.x, t."a b", '),
-      "oracle": ('SELECT t__.x, t__."a b", ', 'SELECT t.x, t."a b", ')}),
+     {"postgres": ('SELECT t.x, t."a b", ( SELECT', 'SELECT t.x, t."a b", ARRAY_AGG('),
+      "oracle": ('SELECT t.x, t."a b", CASE', 'SELECT t.x, t."a b", COUNT(')}),
     ("SELECT *, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x) OVER () AS p FROM (VALUES (10,1),(20,2)) t(x,[select])",
-     {"postgres": ('SELECT t__.x, t__."select", ', 'SELECT t.x, t."select", '),
-      "oracle": ('SELECT t__.x, t__."select", ', 'SELECT t.x, t."select", ', '1 AS "select"')}),
+     {"postgres": ('SELECT t.x, t."select", ( SELECT', 'SELECT t.x, t."select", ARRAY_AGG('),
+      "oracle": ('SELECT t.x, t."select", CASE', 'SELECT t.x, t."select", COUNT(', '1 AS "select"')}),
     ("SELECT t.*, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY rating) OVER () AS p FROM products t",
-     {"postgres": ("SELECT t__.product_id, t__.parent_id, ", "SELECT t.product_id, t.parent_id, "),
-      "oracle": ("SELECT t__.PRODUCT_ID, t__.PARENT_ID, ", "SELECT t.PRODUCT_ID, t.PARENT_ID, ")}),
+     {"postgres": ("SELECT t.product_id, t.parent_id, ", "t.launched_on, ( SELECT", "t.launched_on, ARRAY_AGG("),
+      "oracle": ("SELECT t.PRODUCT_ID, t.PARENT_ID, ", "t.LAUNCHED_ON, CASE", "t.LAUNCHED_ON, COUNT(")}),
 )
 
 
@@ -119,11 +119,11 @@ def percentile_star_names(env):
     like their definition (``_source_ref``: the rename pass copies the spelling of a VALUES column list, a derived
     alias or a catalogue column), in the derived table of the rewrite (its select lists them, so the outer
     references read their spelling) and in the outer select: a quoted mixed-case name, a name with a blank and a
-    reserved word (PostgreSQL wrote ``t__.MiXeD`` for ``"MiXeD"``, Oracle ``t__.select`` for ``"select"``)."""
+    reserved word (PostgreSQL wrote ``t.MiXeD`` for ``"MiXeD"``, Oracle ``t.select`` for ``"select"``)."""
     for text, needles in STAR_FORMS:
         for target in env.targets:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             for needle in needles[target]:
                 env.check("%s: %s has %s" % (target, text[-40:], needle), result.ok and needle in sql,
                           result.refusal or sql[:400])
@@ -156,8 +156,8 @@ def dto_text_reads(env):
         result = env.translate(DTO_C + text, "oracle")
         env.check("oracle: %s of a derived datetimeoffset text translates" % text[7:40], result.ok, result.refusal)
     result = env.translate(DTO_C + "SELECT DATEPART(hour, x) AS v FROM c", "postgres")
-    env.check("postgres: DATEPART of a derived datetimeoffset is refused (the shown text)", not result.ok,
-              result.sql)
+    env.check("postgres: DATEPART of a derived datetimeoffset is refused (the shown text)", refused(result),
+              result.refusal or result.sql)
     result = env.translate("SELECT DATEPART(hour, CAST('2024-01-01 13:00:00+08:00' AS datetimeoffset(0))) AS v",
                            "oracle")
     env.check("oracle: DATEPART of a datetimeoffset value translates", result.ok, result.refusal)
@@ -200,35 +200,35 @@ def power_decimal(env):
                             "< -200 THEN CAST(0 AS DECIMAL(38, 2))", "AS DECIMAL(38, 2))")}
     for target in env.targets:
         result = env.translate("SELECT POWER(unit_price, 0.5E0) AS v FROM products", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         for needle in needles[target]:
             env.check("%s: POWER(decimal, float) has %s" % (target, needle[:50]), result.ok and needle in sql,
                       result.refusal or sql[:400])
         env.check("%s: POWER(decimal, float) rounds no double" % target, result.ok and "ROUND(POWER(" not in sql,
                   sql[:300])
         result = env.translate("SELECT POWER(CAST(0.1 AS decimal(20,18)), 1) AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: POWER(decimal, int) computes in binary64" % target, result.ok and (
             "TO_BINARY_DOUBLE(CAST(0.1 AS NUMBER(20, 18)))" in sql if target == "oracle" else
             "CAST(CAST(0.1 AS DECIMAL(20, 18)) AS DOUBLE PRECISION)" in sql), result.refusal or sql[:300])
         result = env.translate("SELECT POWER(e_mon, 2) AS v FROM w_edge", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: POWER(money, int) keeps the money range" % target, result.ok
                   and "BETWEEN -922337203685477.5808 AND 922337203685477.5807" in sql, result.refusal or sql[:300])
         result = env.translate("SELECT POWER(unit_price, CAST(NULL AS float)) AS v FROM products", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: POWER(decimal, y) clamps with CASE, which keeps a NULL x or y NULL" % target, result.ok
                   and "GREATEST(" not in sql.upper() and "LEAST(" not in sql.upper(), result.refusal or sql[:400])
         result = env.translate("SELECT CHARINDEX('a', name, product_id) AS v FROM products", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: CHARINDEX with a column start keeps a NULL start NULL" % target, result.ok and (
             "GREATEST(PRODUCT_ID, 1)" in sql.upper() if target == "oracle" else
             "GREATEST(" not in sql.upper() and "WHEN product_id < 1 THEN 1 ELSE product_id END" in sql),
             result.refusal or sql[:400])
         result = env.translate("SELECT POWER(product_id, 2) AS v FROM products", target)
         env.check("%s: POWER(int, int) keeps TRUNC(POWER(..))" % target, result.ok
-                  and "TRUNC(POWER(" in _flat(result.sql).upper(), result.refusal or result.sql)
-        for text, needle in (("SELECT POWER(unit_price, '2') AS v FROM products", "exponent"),
+                  and "TRUNC(POWER(" in sql_of(result).upper(), result.refusal or result.sql)
+        for text, needle in (("SELECT POWER(unit_price, 'x') AS v FROM products", "Msg 8114"),
                              ("SELECT POWER(unit_price, RAND()) AS v FROM products", "new at each evaluation")):
             result = env.translate(text, target)
             env.check("%s: %s is refused" % (target, text[7:40]), not result.ok and needle in result.refusal.message,
@@ -248,21 +248,21 @@ BIT_STORES = (
 
 
 def bit_storage(env):
-    """Critic SIB-04: a bit column that
+    """A bit column that
     SELECT .. INTO or a view stores is the bit column of a created table (``tsql_edges.storage_bits``): PostgreSQL
     boolean (the integer form of a bit made an INTEGER column), Oracle NUMBER(1) (a NUMBER column). A catalogue bit
     column, an int column and a bit that is already a boolean stay as they are."""
     for text, needles in BIT_STORES:
         for target in env.targets:
             result = env.translate(text, target, mode="write")
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             for needle in needles[target]:
                 env.check("%s: %s has %s" % (target, text[:50], needle), result.ok and needle in sql,
                           result.refusal or sql)
     for target in env.targets:
         result = env.translate("SELECT customer_id, is_active, CASE WHEN is_active = 1 THEN 1 ELSE 0 END AS n INTO "
                                "w_n FROM customers", target, mode="write")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a bit column and an int column are stored as they are" % target, result.ok
                   and "BOOLEAN" not in sql and "NUMBER(1)" not in sql, result.refusal or sql)
 
@@ -273,7 +273,7 @@ DDL_GUARDED = (
      "NUMBER(1)) ELSE f * 1E308D END )"),
     ("CREATE TABLE t_f2 (id int, f float DEFAULT (1E300 * 10))",
      "DEFAULT ( CASE WHEN ( 1E300D * 10 ) IS NAN OR ( 1E300D * 10 ) IS INFINITE THEN"),
-    ("ALTER TABLE products ADD z float DEFAULT (1E300 * 10)",
+    ("ALTER TABLE products ADD z float NOT NULL DEFAULT (1E300 * 10)",
      "DEFAULT ( CASE WHEN ( 1E300D * 10 ) IS NAN OR ( 1E300D * 10 ) IS INFINITE THEN"),
     ("ALTER TABLE products ADD CONSTRAINT df_r DEFAULT (1E300 * 10) FOR rating",
      "MODIFY (RATING DEFAULT ( CASE WHEN ( 1E300D * 10 ) IS NAN"),
@@ -282,27 +282,27 @@ DDL_GUARDED = (
 
 
 def ddl_float_guard(env):
-    """FX-05 on Oracle: a computed column and a DEFAULT with float arithmetic get the
+    """On Oracle a computed column and a DEFAULT with float arithmetic get the
     float exit guard of X05 (Oracle stored or showed Infinity where SQL Server raises Msg 8115 when it evaluates them:
-    ``_ddl_float_roots``, ``float_exit_guard`` from K01); a PERSISTED float computed column is refused (SQL Server
+    ``_value_roots``, ``float_exit_guard`` from K01); a PERSISTED float computed column is refused (SQL Server
     raises when it writes the row, the Oracle virtual column computes it when it is read). An Oracle virtual column
     has its expression in parentheses. PostgreSQL raises its own overflow (no guard). A constant DEFAULT whose
     guard fires is refused on Oracle, so the DEFAULT inputs here are constants that stay finite."""
     for text, needle in DDL_GUARDED:
         result = env.translate(text, "oracle", mode="write")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s is guarded" % text[:50], result.ok and needle in sql, result.refusal or sql)
         result = env.translate(text, "postgres", mode="write")
-        env.check("postgres: %s has no guard" % text[:50], result.ok and "IS NAN" not in _flat(result.sql),
+        env.check("postgres: %s has no guard" % text[:50], result.ok and "IS NAN" not in sql_of(result),
                   result.refusal or result.sql)
     result = env.translate("CREATE TABLE t_f3 (id int, f float, g AS (f * 2) PERSISTED)", "oracle", mode="write")
     env.check("oracle: a PERSISTED float computed column is refused", not result.ok and "PERSISTED" in
               result.refusal.message, result.refusal or result.sql)
-    for text, needle in (("CREATE TABLE t_f7 (id int, f int, g AS f * 2)", "g NUMBER(10) AS ( f * 2 )"),
+    for text, needle in (("CREATE TABLE t_f7 (id int, f smallint, g AS f * 2)", "g NUMBER(10) AS ( f * 2 )"),
                          ("CREATE TABLE cc_a01 (a decimal(10,3), b decimal(10,2), c AS (a * b))",
                           "c NUMBER(21,5) AS ( a * b )")):
         result = env.translate(text, "oracle", mode="write")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s keeps its expression in parentheses, no guard" % text[:40], result.ok and needle in sql
                   and "IS NAN" not in sql, result.refusal or sql)
 

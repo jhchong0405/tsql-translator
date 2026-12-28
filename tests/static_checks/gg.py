@@ -1,39 +1,44 @@
-"""Static checks of group gg (no engine, no database).
+"""Static checks of the copies of a value, of deep set operations, and of the casts of the write boundary (no engine,
+no database).
 
 * ``once_where_copied``: the conversion owner calls ``once_value`` only when the lowered form names a random or a
-  sequence value again (GB with GE): CAST(RAND() * 100 AS int) and NEXT VALUE FOR into an int column translate on
-  PostgreSQL with one evaluation, the tinyint range guard of a random value is refused; with the old call (every
-  entry with copies > 1) the PostgreSQL forms are refused.
+  sequence value again: CAST(RAND() * 100 AS int) and NEXT VALUE FOR into an int column translate on PostgreSQL with
+  one evaluation, the tinyint range guard of a random value is refused; with the old call (every entry with copies >
+  1) the PostgreSQL forms are refused.
 * ``deep_set_chains``: Q12, T03 and T05 walk a 1,000-branch chain with no recursion (``_flatten_set_chain``,
-  ``_union_leaves``, ``_set_leaves``: AST, and translations under a low recursion limit).
+  ``_union_leaves``, ``set_leaves``: AST, and translations under a low recursion limit).
 * ``write_owner_marks``: the casts of the write boundary and of X09 are marked for the conversion owner
-  (``tsql_cast_src``), and the write conversions read the union type of a set operation from
-  ``set_operation_types``; an ORDER BY that the boundary moves out orders by its wb_ column (a bit column under UNION
-  .. ORDER BY 1 translates; without the mark the coverage check refuses it).
+  (``tsql_cast_src``), and the write conversions read the union type of a set operation from ``set_operation_types``;
+  an ORDER BY that the boundary moves out orders by its wb_ column (a bit column under UNION .. ORDER BY 1 translates;
+  without the mark the coverage check refuses it).
 * ``money_text_range``: M02 refuses a money or smallmoney text literal outside the range (Msg 8115) and keeps the
   bounds.
 * ``sequence_forms``: X02 refuses arithmetic whose scale or division depends on an undeclared sequence, a declared
   sequence type of the catalogue document translates; V01 refuses a sequence variable read in each row.
-* ``union_casts``: X29 casts a PostgreSQL bit branch to a number union type, and pads the char branches of an
-  Oracle char union.
+* ``union_casts``: X29 casts a PostgreSQL bit branch to a number union type, and pads the char branches of an Oracle
+  char union.
 * ``function_rules``: S25 refuses the functions that neither target has, X30 gives GREATEST and LEAST the NULL rule of
   SQL Server on Oracle and refuses text arguments.
-* ``char_text_forms``: a PostgreSQL char value converted to varchar or nvarchar at an
-  assignment or a set-operation edge keeps its trailing blanks (the conversion table decides the assignment).
-* ``untyped_conversions`` (finish, GB-7): a CAST of a value of unknown type is refused; NULL and NEXT VALUE FOR of an
-  undeclared sequence are not.
-* ``sequence_places`` (finish): NEXT VALUE FOR where SQL Server rejects it is refused with the message number.
+* ``char_text_forms``: a PostgreSQL char value converted to varchar or nvarchar at an assignment or a set-operation
+  edge keeps its trailing blanks (the conversion table decides the assignment).
+* ``untyped_conversions``: a CAST of a value of unknown type is refused; NULL and NEXT VALUE FOR of an undeclared
+  sequence are not.
+* ``sequence_places``: NEXT VALUE FOR where SQL Server rejects it is refused with the message number.
 * ``confirmed_defects``: the confirmed defects of an earlier version.
-* ``x14_routing``: X14 converts through the conversion owner (``_owner_number``) and leaves
-  ``to_number`` to a blank or an unknown type. The freeze of the builders of target casts and of the writers of type
-  marks moved to the run-time provenance of
-  ``tsql_owner`` and the call-site registry of ``owner_scan`` (``gl.owner_registry``, ``gl.runtime_controls``).
+* ``x14_routing``: X14 converts through the conversion owner (``_owner_number``) and leaves ``to_number`` to a blank
+  or an unknown type. The freeze of the builders of target casts and of the writers of type marks moved to the
+  run-time provenance of ``tsql_owner`` and the call-site registry of ``owner_scan`` (``gl.owner_registry``,
+  ``gl.runtime_controls``).
 """
 
 import ast
 import json
 import re
 import sys
+
+from . import source_index
+from .helpers import refused, tool
+from .source_index import calls_of
 
 RANDOM_TOKEN = re.compile(r"RANDOM\(\)|DBMS_RANDOM\.VALUE")
 SEQUENCE_TOKEN = re.compile(r"NEXTVAL", re.I)
@@ -46,12 +51,10 @@ def _depth():
     return depth
 
 
-def _refused(result, rid="R25"):
-    return result is not None and not result.ok and result.refusal.id == rid
-
-
 def once_where_copied(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_casts
+    from tsql_translator import tsql_nodes
+    from tsql_translator import tsql_volatile
     forms = [("SELECT CAST(RAND() * 100 AS int) AS a", "read", RANDOM_TOKEN),
              ("UPDATE w_matrix SET t_int = NEXT VALUE FOR seq_dml WHERE id = 1", "write", SEQUENCE_TOKEN),
              ("INSERT INTO w_bag (t_int) VALUES (1), (NEXT VALUE FOR seq_dml)", "write", SEQUENCE_TOKEN)]
@@ -59,38 +62,32 @@ def once_where_copied(env):
         result = env.translate(text, "postgres", mode)
         env.check("postgres: %s translates with one evaluation (the lowering does not copy the value)" % text[:70],
                   result.ok and len(token.findall(result.sql)) == 1, result.refusal or result.sql)
-    result = env.translate("SELECT CAST(RAND() * 100 AS tinyint) AS a", "postgres")
+    result = env.translate("SELECT CAST(RAND() * 1000 AS tinyint) AS a", "postgres")
     env.check("postgres: the tinyint range guard of a random value is refused (it names the value again)",
-              _refused(result), result.refusal or result.sql)
-    old = tsql_expr.lower_cast
-    try:
+              refused(result), result.refusal or result.sql)
+    old = tsql_casts.lower_cast
 
-        def every_entry(node, rc, rule_id=None):
-            decided = node.meta_get("tsql_conversion")
-            if decided is None:
-                decided = tsql_expr._conversion(node, rc)
-                node.meta["tsql_conversion"] = decided
-            entry = decided[2]
-            if entry is not None and entry.copies > 1 and decided[1] is not None and (
-                    rule_id is None or rule_id == decided[1]):
-                value = tsql_expr.cast_parts(node)[0]
-                tsql_expr.once_value(value, rc)
-            return old(node, rc, rule_id)
-        tsql_expr.lower_cast = every_entry
+    def every_entry(node, rc, rule_id=None):
+        decided = node.meta_get("tsql_conversion")
+        if decided is None:
+            decided = tsql_casts._conversion(node, rc)
+            node.meta["tsql_conversion"] = decided
+        entry = decided[2]
+        if entry is not None and entry.copies > 1 and decided[1] is not None and (
+                rule_id is None or rule_id == decided[1]):
+            value = tsql_nodes.cast_parts(node)[0]
+            tsql_volatile.once_value(value, rc)
+        return old(node, rc, rule_id)
+    with env.patched("lower_cast", every_entry):
         result = env.translate(forms[0][0], "postgres")
-    finally:
-        tsql_expr.lower_cast = old
     env.check("negative control: once_value for every entry with copies > 1 refuses CAST(RAND() * 100 AS int) on "
-              "postgres", _refused(result), result.refusal or result.sql)
+              "postgres", refused(result), result.refusal or result.sql)
 
 
 def deep_set_chains(env):
-    tree = env.tree("tsql_query.py")
-    functions = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
-    recursive = sorted(name for name in ("_flatten_set_chain", "_union_leaves", "_set_leaves")
-                       if name not in functions or any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
-                                                       and c.func.id == name for c in ast.walk(functions[name])))
-    env.check("tsql_query: _flatten_set_chain, _union_leaves and _set_leaves do not call themselves", not recursive,
+    functions = {name: source_index.function(name) for name in ("_flatten_set_chain", "_union_leaves", "set_leaves")}
+    recursive = sorted(name for name, found in functions.items() if found is None or name in calls_of(found))
+    env.check("_flatten_set_chain, _union_leaves and set_leaves do not call themselves", not recursive,
               recursive)
     texts = [("read", "SELECT " + " UNION ALL SELECT ".join("%d AS a" % i for i in range(1000))),
              ("write", "INSERT INTO w_bag (t_int) SELECT " + " UNION ALL SELECT ".join(str(i) for i in range(1000))),
@@ -112,61 +109,54 @@ def deep_set_chains(env):
 
 
 def write_owner_marks(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_assign
     from sqlglot import exp
     seen = []
-    original = tsql_expr.assign_coverage
+    original = tsql_assign.assign_coverage
 
     def spy(root, rc):
         seen.extend(n.meta_get("tsql_cast_src") for n in root.find_all(exp.Cast) if n.meta_get("tsql_cast_src"))
         return original(root, rc)
-    try:
-        tsql_expr.assign_coverage = spy
+    with env.patched("assign_coverage", spy):
         result = env.translate("INSERT INTO w_bag (t_vc40) SELECT s_dtm FROM w_matrix UNION ALL SELECT s_dt2 FROM "
                                "w_matrix", "postgres", "write")
-    finally:
-        tsql_expr.assign_coverage = original
     env.check("X09 of a union into a text column marks its casts for the conversion owner (the set-operation edge "
               "of the edge pass, assign)",
               result.ok and "assign" in seen and bool({"edge", "implicit:edge"} & set(seen)), (seen, result.refusal))
-    calls = {n.func.id for n in ast.walk(env.function("tsql_expr.py", "_group_union")) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Name)}
+    calls = calls_of(source_index.function("_group_union"))
     env.check("the write conversions read the union type of a set operation from set_operation_types",
-              "_setop_column_type" in calls and "set_operation_types" in {
-                  n.func.id for n in ast.walk(env.function("tsql_expr.py", "_setop_column_type"))
-                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}, sorted(calls))
+              "_setop_column_type" in calls and "set_operation_types" in calls_of(
+                  source_index.function("_setop_column_type")), sorted(calls))
     text = "INSERT INTO w_bag (t_bit) SELECT s_int FROM w_matrix UNION SELECT s_int * 2 FROM w_matrix ORDER BY 1"
     for target in env.targets:
         result = env.translate(text, target, "write")
         env.check("%s: a bit column under UNION .. ORDER BY 1 translates, ordered by the wb_ column" % target,
                   result.ok and re.search(r"ORDER BY\s+wb_\.w1_", result.sql or ""), result.refusal or result.sql)
-    order = tsql_expr._coverage_ordered
+    order = tsql_assign._coverage_ordered
 
     def unmarked(ordered, first):
         for item in ordered.expressions:
             item.meta.pop("tsql_boundary_order", None)
         return order(ordered, first)
-    try:
-        tsql_expr._coverage_ordered = unmarked
+    with env.patched("_coverage_ordered", unmarked):
         result = env.translate(text, "postgres", "write")
-    finally:
-        tsql_expr._coverage_ordered = order
     env.check("negative control: without the boundary order mark the coverage check refuses it (internal)",
-              _refused(result) and "internal" in result.refusal.message, result.refusal or result.sql)
+              refused(result, "internal", internal=True), result.refusal or result.sql)
 
 
 def money_text_range(env):
-    refused = ["INSERT INTO w_bag (t_mon) VALUES ('950000000000000')", "UPDATE w_bag SET t_mon = '950000000000000'",
+    rejects = ["INSERT INTO w_bag (t_mon) VALUES ('950000000000000')", "UPDATE w_bag SET t_mon = '950000000000000'",
                "INSERT INTO w_bag (t_mon) VALUES ('922337203685477.58075')",
                "INSERT INTO w_edge (id, e_smon) VALUES (999, '300000')"]
     kept = ["INSERT INTO w_bag (t_mon) VALUES ('922337203685477.5807')",
             "INSERT INTO w_bag (t_mon) VALUES ('-922337203685477.5808'), ('12.5')",
             "INSERT INTO w_edge (id, e_smon) VALUES (999, '214748.3647')"]
     for target in env.targets:
-        for text in refused:
+        for text in rejects:
             result = env.translate(text, target, "write")
-            env.check("%s: M02 refuses %s (Msg 8115)" % (target, text[:70]),
-                      _refused(result) and "8115" in result.refusal.message, result.refusal or result.sql)
+            number = "294" if "e_smon" in text else "8115"
+            env.check("%s: M02 refuses %s (Msg %s)" % (target, text[:70], number),
+                      refused(result, number), result.refusal or result.sql)
         for text in kept:
             result = env.translate(text, target, "write")
             env.check("%s: M02 keeps %s" % (target, text[:70]), result.ok, result.refusal)
@@ -174,7 +164,7 @@ def money_text_range(env):
 
 def sequence_forms(env):
     from tsql_translator import tsql_schema
-    refused = [("SELECT 1.0 / NEXT VALUE FOR seq_dml AS a", "read"), ("SELECT NEXT VALUE FOR seq_dml / 2 AS a", "read"),
+    rejects = [("SELECT 1.0 / NEXT VALUE FOR seq_dml AS a", "read"), ("SELECT NEXT VALUE FOR seq_dml / 2 AS a", "read"),
                ("UPDATE w_matrix SET t_vc40 = 1.0 / NEXT VALUE FOR seq_dml WHERE id = 1", "write"),
                ("SELECT NEXT VALUE FOR seq_dml * CAST(1.5 AS decimal(38,20)) AS a", "read"),
                ("DECLARE @n int = NEXT VALUE FOR seq_dml; SELECT @n AS a, customer_id FROM customers", "read"),
@@ -183,10 +173,10 @@ def sequence_forms(env):
             ("SELECT CAST(NEXT VALUE FOR seq_dml AS int) / 7.0 AS a", "read"),
             ("DECLARE @n int = NEXT VALUE FOR seq_dml; SELECT @n AS a", "read")]
     for target in env.targets:
-        for text, mode in refused:
+        for text, mode in rejects:
             result = env.translate(text, target, mode)
             env.check("%s: %s is refused (the value depends on the sequence)" % (target, text[:70]),
-                      _refused(result), result.refusal or result.sql)
+                      refused(result), result.refusal or result.sql)
         for text, mode in kept:
             result = env.translate(text, target, mode)
             env.check("%s: %s translates" % (target, text[:70]), result.ok, result.refusal)
@@ -216,7 +206,7 @@ def function_rules(env):
                        ("COMPRESS", "COMPRESS(city)"), ("COL_LENGTH", "COL_LENGTH('customers', 'city')")):
         for target in env.targets:
             result = env.translate("SELECT %s AS d FROM customers" % call, target)
-            env.check("%s: S25 refuses %s" % (target, name), _refused(result) and name in result.refusal.message,
+            env.check("%s: S25 refuses %s" % (target, name), refused(result, name),
                       result.refusal or result.sql)
     result = env.translate("SELECT GREATEST(s_int, NULL, 2) AS g FROM w_matrix", "oracle")
     env.check("oracle: X30 writes each GREATEST argument as COALESCE of the arguments",
@@ -226,7 +216,7 @@ def function_rules(env):
               result.ok and "GREATEST(s_int, NULL, 2)" in result.sql, result.refusal or result.sql)
     for target in env.targets:
         result = env.translate("SELECT GREATEST(s_vc, 'a') AS g FROM w_matrix", target)
-        env.check("%s: X30 refuses GREATEST of a text value" % target, _refused(result), result.refusal or result.sql)
+        env.check("%s: X30 refuses GREATEST of a text value" % target, refused(result), result.refusal or result.sql)
 
 
 CHAR_TEXT_FORMS = [
@@ -247,7 +237,7 @@ CHAR_TEXT_FORMS = [
 
 
 def char_text_forms(env):
-    """Finish, item a (char_union_varchar): on PostgreSQL a char(n) value converted to varchar or
+    """On PostgreSQL a char(n) value converted to varchar or
     nvarchar keeps its trailing blanks, as on SQL Server: the assignment of the conversion point is the padded text
     (the conversion table has no native assign entry for it), and a char branch of a varchar union gets the edge cast
     of X29, whose argument X11 pads. The length check of the assignment stays PostgreSQL's (no cast to the column
@@ -266,8 +256,7 @@ def char_text_forms(env):
     result = env.translate("INSERT INTO w_bag (t_vc5) SELECT CAST('abcdefg' AS char(10))", "postgres", mode="write")
     env.check("postgres: a char(10) into varchar(5) is refused (the measured table: SQL Server's assignment raises "
               "Msg 2628 where its CAST cuts, and the pair has no assign entry)",
-              not result.ok and result.refusal.id == "R25" and "the conversion table refuses it" in
-              result.refusal.message, result.refusal or result.sql)
+              refused(result, tsql_convert.UNTESTED), result.refusal or result.sql)
     result = env.translate("INSERT INTO w_bag (t_vc40) SELECT CAST('abc' AS char(10))", "postgres", mode="write")
     env.check("postgres: the padded value of a char(10) into varchar(40) has no cast to VARCHAR(40) (PostgreSQL's "
               "assignment raises for characters that are not blanks, as SQL Server does)",
@@ -299,18 +288,23 @@ def char_text_forms(env):
 
 
 def untyped_conversions(env):
-    """Finish, GB-7: a CAST of a value whose type the owner does not know (a table that the catalogue
+    """A CAST of a value whose type the owner does not know (a table that the catalogue
     does not hold, W19; a function without a type rule) is refused (R25), because SQL Server's conversion depends on
     the source type; CAST(NULL AS t) keeps the base lowering (its result does not depend on a type), and NEXT VALUE
     FOR of an undeclared sequence converts as the assumed bigint (an exact integer). The control patches the refusal
     out (the base path, ``UNTYPED_RECIPES``): the unknown-type CAST then translates."""
-    from tsql_translator import tsql_expr
+    from sqlglot import exp
+
+    from tsql_translator import tsql_convert
+    from tsql_translator import tsql_casts
+    from tsql_translator import tsql_nodes
+    from tsql_translator import tsql_types
     for text in ("SELECT CAST(x AS int) AS v FROM no_such_table", "SELECT CAST(x AS varchar(10)) AS v FROM no_such_table",
                  "SELECT CAST(dbo.fn(s_int) AS decimal(10,2)) AS v FROM w_matrix"):
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s is refused (unknown source type)" % (target, text), _refused(result)
-                      and "is unknown here" in result.refusal.message, result.refusal or result.sql)
+            env.check("%s: %s is refused (unknown source type)" % (target, text),
+                      refused(result, "is unknown here"), result.refusal or result.sql)
     for text in ("SELECT CAST(NULL AS int) AS v FROM no_such_table", "SELECT CAST(NEXT VALUE FOR seq_dml AS bigint) AS v"):
         for target in env.targets:
             result = env.translate(text, target)
@@ -318,28 +312,27 @@ def untyped_conversions(env):
     result = env.translate("SELECT CAST(NEXT VALUE FOR seq_dml AS tinyint) AS v", "oracle")
     env.check("oracle: CAST(NEXT VALUE FOR s AS tinyint) of an undeclared sequence gets the tinyint range guard",
               result.ok and "BETWEEN 0 AND 255" in result.sql, result.refusal or result.sql)
-    saved = tsql_expr.UNTYPED_DETAIL
-    source = env.source("tsql_expr.py")
+    steps = source_index.steps(source_index.function("_conversion"))
+    names = [step.name for step in steps]
+    untyped = [n for n, step in enumerate(steps) if step.name == "refuse" and any(
+        getattr(node, "id", getattr(node, "attr", None)) == "UNTYPED_DETAIL" for node in ast.walk(step.call))]
     env.check("the conversion owner refuses an unknown type before the table lookup",
-              "rc.refuse(\"R25\", node=node, detail=UNTYPED_DETAIL" in source)
-    original = tsql_expr._conversion
-    try:
-        def patched(node, rc):
-            value = tsql_expr.cast_parts(node)[0]
-            if value is not None and tsql_expr.sql_type(value) is None and not isinstance(value, tsql_expr.exp.Null):
-                recipe = tsql_expr.UNTYPED_RECIPES.get(tsql_expr.kind(tsql_expr.cast_parts(node)[1]), "native")
-                if recipe in ("native", tsql_expr.tsql_convert.RECIPE_DATE):
-                    node.meta["tsql_lowered"] = recipe
-                    return (recipe, None, None)
-                return (recipe, tsql_expr.CONVERSION_RECIPES[recipe][0], None)
-            return original(node, rc)
-        tsql_expr._conversion = patched
+              "lookup" in names and untyped and untyped[0] < names.index("lookup"), names)
+    original = tsql_casts._conversion
+
+    def base_path(node, rc):
+        value = tsql_nodes.cast_parts(node)[0]
+        if value is not None and tsql_types.sql_type(value) is None and not isinstance(value, exp.Null):
+            recipe = tsql_casts.UNTYPED_RECIPES.get(tsql_types.kind(tsql_nodes.cast_parts(node)[1]), "native")
+            if recipe in ("native", tsql_convert.RECIPE_DATE):
+                node.meta["tsql_lowered"] = recipe
+                return (recipe, None, None)
+            return (recipe, tsql_casts.CONVERSION_RECIPES[recipe][0], None)
+        return original(node, rc)
+    with env.patched("_conversion", base_path):
         result = env.translate("SELECT CAST(x AS int) AS v FROM no_such_table", "postgres")
-        env.check("control: with the base path of UNTYPED_RECIPES the unknown-type CAST translates", result.ok,
-                  result.refusal or result.sql)
-    finally:
-        tsql_expr._conversion = original
-        tsql_expr.UNTYPED_DETAIL = saved
+    env.check("control: with the base path of UNTYPED_RECIPES the unknown-type CAST translates", result.ok,
+              result.refusal or result.sql)
 
 
 SEQUENCE_PLACES = [
@@ -369,26 +362,21 @@ def sequence_places(env):
     """NEXT VALUE FOR where SQL Server rejects it (Msg 11719,
     11720, 11721, 11723, 11741, 11742) is refused on both targets with the message number; PostgreSQL ran these
     forms (Oracle most of them raised ORA-02287, its CASE form ran). The allowed places translate. The control
-    patches ``tsql_dml.sequence_placement`` out: the PostgreSQL forms then translate."""
-    from tsql_translator import tsql_dml
+    patches ``tsql_write_values.sequence_placement`` out: the PostgreSQL forms then translate."""
     for text, mode, number in SEQUENCE_PLACES:
         for target in env.targets:
             result = env.translate(text, target, mode=mode)
-            env.check("%s: Msg %d form refused: %s" % (target, number, text[:70]), _refused(result)
-                      and ("Msg %d" % number) in result.refusal.message, result.refusal or result.sql)
+            env.check("%s: Msg %d form refused: %s" % (target, number, text[:70]),
+                      refused(result, "Msg %d" % number), result.refusal or result.sql)
     for text, mode in SEQUENCE_ALLOWED:
         for target in env.targets:
             result = env.translate(text, target, mode=mode)
             env.check("%s: an allowed place translates: %s" % (target, text[:70]), result.ok,
                       result.refusal or result.sql)
-    original = tsql_dml.sequence_placement
-    try:
-        tsql_dml.sequence_placement = lambda root, rc: None
+    with env.patched("sequence_placement", lambda root, rc: None):
         result = env.translate(SEQUENCE_PLACES[0][0], "postgres")
-        env.check("control: without the placement check PostgreSQL translates SELECT DISTINCT NEXT VALUE FOR",
-                  result.ok, result.refusal or result.sql)
-    finally:
-        tsql_dml.sequence_placement = original
+    env.check("control: without the placement check PostgreSQL translates SELECT DISTINCT NEXT VALUE FOR",
+              result.ok, result.refusal or result.sql)
 
 
 REVIEW_FORMS = [
@@ -429,7 +417,7 @@ def confirmed_defects(env):
     controls take away the CASE edges of the edge pass and
     patch the uniqueidentifier reader back to the base."""
     from tsql_translator import tsql_convert
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_assign
     for label, mode, text, target, needle in REVIEW_FORMS:
         for one in (env.targets if target == "both" else (target,)):
             result = env.translate(text, one, mode=mode)
@@ -438,11 +426,11 @@ def confirmed_defects(env):
     for label, mode, text, needle in REVIEW_REFUSED:
         for one in env.targets:
             result = env.translate(text, one, mode=mode)
-            env.check("%s: %s is refused" % (one, label), _refused(result) and needle in result.refusal.message,
+            env.check("%s: %s is refused" % (one, label), refused(result, needle),
                       result.refusal or result.sql)
     result = env.translate("WITH d AS (SELECT RAND()*1000 AS r) SELECT CAST(x.r AS tinyint) AS v FROM d AS x", "oracle")
-    env.check("oracle: C3 a random CTE column read through an alias is counted (refused, as without the alias)",
-              _refused(result) and "random" in result.refusal.message, result.refusal or result.sql)
+    env.check("oracle: a random CTE column read through an alias is counted (refused, as without the alias)",
+              refused(result, "random"), result.refusal or result.sql)
     docs = json.loads((env.corpus / "schema_fixture.json").read_text(encoding="utf-8"))["catalogues"]["dml"]["oracle"]
     real = [c for t in docs["objects"] if t.get("name", "").upper() == "W_EDGE" for c in t.get("columns", ())
             if c.get("name", "").upper() == "E_REAL"]
@@ -462,25 +450,22 @@ def confirmed_defects(env):
                   result.refusal or result.sql)
     finally:
         tsql_edges.HANDLERS[exp.Case] = original
-    original = tsql_expr.uuid_text_value
-    try:
-        tsql_expr.uuid_text_value = lambda text: (text.rstrip(" ").strip("{}") if tsql_expr.UUID_TEXT.match(
-            text.rstrip(" ")) else None)
+    with env.patched("uuid_text_value", lambda text: text.rstrip(" ").strip("{}") if tsql_assign.UUID_TEXT.match(
+            text.rstrip(" ")) else None):
         result = env.translate("SELECT TRY_CAST('0E984725-C51C-4BF4-9960-E1C80E27ABA0wrong' AS uniqueidentifier) AS v",
                                "postgres")
-        env.check("control: with the base grammar the TRY_CAST of a guid with a suffix is NULL",
-                  result.ok and "NULL" in result.sql, result.refusal or result.sql)
-    finally:
-        tsql_expr.uuid_text_value = original
+    env.check("control: with the base grammar the TRY_CAST of a guid with a suffix is NULL",
+              result.ok and "NULL" in result.sql, result.refusal or result.sql)
 
 
 def x14_routing(env):
     """X14 converts a text operand through the conversion owner
     (``_owner_number``), and ``to_number`` is left only for a blank or an unknown type (``_text_number``)."""
+    rule, owned = source_index.function("x14_text_number"), source_index.callers("_owner_number")
     env.check("X14 converts through the conversion owner (_owner_number), and to_number is left only for a blank or "
-              "an unknown type (_text_number)", "_owner_number" in env.source("tsql_expr.py") and not any(
-                  isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "to_number"
-                  for n in ast.walk(env.function("tsql_expr.py", "x14_text_number"))))
+              "an unknown type (_text_number)", rule is not None and "to_number" not in calls_of(rule)
+              and "_text_number" in owned and source_index.callers("to_number") == ["_text_number"],
+              (owned, source_index.callers("to_number")))
 
 
 FINISH_FORMS = [
@@ -510,6 +495,10 @@ FINISH_FORMS = [
     ("a char branch of an nvarchar union gets the cast to the union type on Oracle", "write",
      "INSERT INTO w_bag (t_nvc40) SELECT CAST('a' AS char(5)) UNION ALL SELECT CAST('b' AS nvarchar(10))", "oracle",
      "CAST(CAST('a' AS CHAR(5 CHAR)) AS VARCHAR2(10 CHAR))"),
+    ("a CTE that reads the table of its own name gets another name on Oracle (ORA-32039)", "write",
+     "WITH m_source AS (SELECT id, qty * 1.5 AS qty FROM dbo.m_source) MERGE m_target AS t USING m_source AS s ON "
+     "t.id = s.id WHEN MATCHED THEN UPDATE SET t.qty = s.qty;", "oracle",
+     "WITH m_source_cte AS ( SELECT ID, QTY * 1.5 AS qty FROM M_SOURCE ) SELECT * FROM m_source_cte m_source"),
 ]
 FINISH_REFUSED = [
     ("CAST of a time value to date is refused (Msg 529) on both targets", "SELECT CAST(CAST('13:45:10.123' AS "
@@ -517,17 +506,12 @@ FINISH_REFUSED = [
     ("NULL - a text that SQL Server converts and rejects is refused (both targets fold the NULL)",
      "DECLARE @v bigint = NULL; SET @v -= '2024-02-29'; SELECT @v AS v FROM orders", "folds the NULL"),
 ]
-FINISH_REFUSED_ORACLE = [
-    ("a CTE that reads the table of its own name is refused on Oracle (ORA-32039)", "write",
-     "WITH m_source AS (SELECT id, qty * 1.5 AS qty FROM dbo.m_source) MERGE m_target AS t USING m_source AS s ON "
-     "t.id = s.id WHEN MATCHED THEN UPDATE SET t.qty = s.qty;", "of its own name"),
-]
 
 
 def finish_fixes(env):
-    """The fixes that no group check covers: three internal refusals of the merged head
+    """The fixes that no group check covers: three internal refusals
     (multi-row VALUES literals into money, a time variable on Oracle, the PostgreSQL CAST hook), the V01 range guard
-    without a second X05 guard, a target function of V01 for GB-7, the int type of -2147483648, a text with an
+    without a second X05 guard, a target function of V01, the int type of -2147483648, a text with an
     offset, the Msg 529 of a time value on Oracle, and the volatile rows of the read-CAST matrix."""
     for label, mode, text, targets, needle in FINISH_FORMS:
         for target in env.targets if targets == "both" else (targets,):
@@ -539,14 +523,8 @@ def finish_fixes(env):
     for label, text, needle in FINISH_REFUSED:
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s on %s" % (label, target), _refused(result) and needle in result.refusal.message,
+            env.check("%s on %s" % (label, target), refused(result, needle),
                       result.refusal or result.sql)
-    for label, mode, text, needle in FINISH_REFUSED_ORACLE:
-        result = env.translate(text, "oracle", mode=mode)
-        env.check(label, _refused(result) and needle in result.refusal.message, result.refusal or result.sql)
-        result = env.translate(text, "postgres", mode=mode)
-        env.check(label.replace("is refused on Oracle", "translates on PostgreSQL"), result.ok,
-                  result.refusal or result.sql)
     text = ("DECLARE @v0 int = (SELECT SUM(qty) FROM order_lines WHERE order_id = 1006); DECLARE @v1 int = @v0 / 2.0; "
             "SELECT @v1 AS v FROM orders WHERE order_id = 1001")
     result = env.translate(text, "oracle", category="query")
@@ -556,13 +534,9 @@ def finish_fixes(env):
     text = "DECLARE @v CHAR(4) = (SELECT sku FROM products WHERE product_id = 1); SELECT @v AS v FROM orders"
     for target in env.targets:
         result = env.translate(text, target, category="select")
-        env.check("GB-7: the SUBSTR that V01 writes for a char variable is no unknown function on %s" % target,
+        env.check("the SUBSTR that V01 writes for a char variable is no unknown function on %s" % target,
                   result.ok, result.refusal or result.sql)
-    import importlib.util
-    path = env.tool_dir / "tools" / "tsql_read_cast_matrix.py"
-    spec = importlib.util.spec_from_file_location("tsql_read_cast_matrix_gg", str(path))
-    matrix = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(matrix)
+    matrix = tool("tsql_read_cast_matrix")
     texts = {key: matrix.shape_text("volatile", key, "v1", matrix.converter("cast", "int"))
              for key in ("si", "bi", "int")}
     vol2 = {key: matrix.EDGE_ID.get((key, matrix.VOLATILE_PARTNER)) for key in ("si", "bi")}

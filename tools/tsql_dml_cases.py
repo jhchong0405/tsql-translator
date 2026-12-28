@@ -1,36 +1,24 @@
 #!/usr/bin/env python3
-"""Generate the dml finish cases of the write and DDL rules.
-
-usage: python tools/tsql_dml_cases.py [--list] [--write --group G [--group G2] --db NAME [--env-dir DIR]]
+"""Generate the class cases of the dml corpus: the write and DDL rules.
 
 Each reported defect is one class of inputs. The class tables below make one case per row, on the dml fixture
-(``tsql_fixture/extras/dml.*.sql``) or on a table that the
-case itself creates. Every case expects, per target, what its row says: equal rows with SQL Server 2022 (the case
-runs), a declared refusal (a row that the rules cannot translate exactly), or a known difference with the warning
-that names it.
+(``tests/tsql_fixture/extras/dml.*.sql``) or on a table that the case itself creates. Every case expects, per target,
+what its row says: equal rows with SQL Server 2022 (the case runs), a declared refusal (a row that the rules cannot
+translate exactly), or a known difference with the warning that names it.
 
-``--write`` runs the cases of each ``--group`` (``writes``: the classes of the write and DDL rules; ``inputs``: the
-classes of blank, parenthesis, sign, computed and smallmoney inputs and the reported cases) on SQL Server in a
-rolled-back transaction (``check_tsql_engines.go``,
-the run of the engine checks) in the dml database NAME (a private copy that ``check_tsql_engines.py --db-prefix P
---keep-dbs --category dml`` builds as ``P_dml``) and records the result as ``expect.mssql``; the cases of the other
-group keep the SQL Server result that dml.json holds. The class cases (ids ``dml/class_*``) go to the end of
-``tests/tsql_corpus/dml.json`` in the order of ``GENERATORS`` (the earlier class cases are replaced; the other
-cases stay). Then ``check_tsql_engines.py --only <ids>`` runs them on Oracle and PostgreSQL. Run it with the engine
-Python (pymssql, psycopg, oracledb, sqlglot 30.23.0). The fixture is synthetic: no real data.
+The cases have the ids ``dml/class_*`` and the order of ``GENERATORS``. A case keeps the SQL Server result of
+tests/tsql_corpus/dml.json while its T-SQL and its check query do not change. The fixture is synthetic: no real data.
 
-The ALTER cases (K02) come last in the file: Oracle commits DDL, so an ALTER that Oracle runs stays for the cases
-after it in one engine run (each K02 case changes a column that no later case reads).
+The ALTER cases (K02) come last: Oracle commits DDL, so an ALTER that Oracle runs stays for the cases after it in one
+engine run (each K02 case changes a column that no later case reads).
 """
-import argparse
-import json
 import sys
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
-CORPUS = TOOL_DIR / "tests" / "tsql_corpus" / "dml.json"
-PREFIXES = {"writes": "dml/class_", "inputs": "dml/class_"}
-DB = {"mssql": "probe_dml", "oracle": "PROBE_DML", "postgres": "probe_dml"}
+sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+import corpus_cases
 
 RUNS = {"refuse": None, "warnings": [], "known": None}
 
@@ -47,16 +35,16 @@ def refused(rid):
 
 def case(slug, rules, why, tsql, check=None, oracle=None, postgres=None, proof_check=None, ordered=False,
          options=None):
-    return {"slug": slug, "rules": rules, "why": why, "tsql": tsql, "check": check,
-            "oracle": oracle or runs(), "postgres": postgres or runs(), "proof_check": proof_check,
-            "ordered": ordered, "options": options or {}}
+    return {"category": "dml", "id": "class_" + slug, "rules": rules, "why": why, "tsql": tsql, "check": check,
+            "mode": "write", "expect": {"oracle": oracle or runs(), "postgres": postgres or runs()},
+            "proof_check": proof_check, "ordered": ordered, "options": options or {}}
 
 
 M_TARGET = "SELECT id, val, qty FROM m_target"
 ORDERS = "SELECT order_id, status, total_amount FROM orders"
 
 
-# -- B4: UPDATE .. FROM with more than one source besides the target (M06) ------------------------------------------
+# -- UPDATE .. FROM with more than one source besides the target (M06) ------------------------------------------
 # Class: the PostgreSQL inner-join form writes ``UPDATE t AS a SET .. FROM <every other source> WHERE <ON> AND
 # <WHERE>``; each source after the first must stay in FROM (a source that only filters, an unreferenced CROSS JOIN
 # and an empty source change which rows SQL Server updates). Rows: number of sources, join syntax, target position,
@@ -112,10 +100,10 @@ def m06_cases():
 
 
 
-# -- B1: a SET value of an UPDATE through a CTE that reads the CTE row (M07) -----------------------------------------
+# -- a SET value of an UPDATE through a CTE that reads the CTE row (M07) -----------------------------------------
 # Class: the columns of a SET value of ``WITH x AS (..) UPDATE x SET c = <value>`` (the table above
-# tsql_dml._m07_value_column): x.c and a bare name inside a subquery read the CTE row of the target, unless a source of
-# the subquery has that name. Rows: qualified and bare, a renamed and a swapped CTE column, a subquery that reads the
+# tsql_writes._m07_value_column): x.c and a bare name inside a subquery read the CTE row of the target, unless a source
+# of the subquery has that name. Rows: qualified and bare, a renamed and a swapped CTE column, a subquery that reads the
 # base table itself (aliased and not), an inner source called x, two levels, EXISTS, the outer WHERE, DELETE; the
 # refused rows (inner columns unknown, a computed CTE column, the CTE read again).
 
@@ -173,17 +161,14 @@ def m07_cases():
     return out
 
 
-# -- B3: an INSERT without a column list on PostgreSQL (M08) ---------------------------------------------------------
-# Class: the table above tsql_dml._insert_value_count. SQL Server skips an identity column and needs one value per other
-# column (Msg 213); PostgreSQL fills the first N columns and defaults the rest. Rows: MERGE INSERT and top-level
+# -- an INSERT without a column list on PostgreSQL (M08) ---------------------------------------------------------
+# Class: the table above tsql_writes._insert_value_count. SQL Server skips an identity column and needs one value per
+# other column (Msg 213); PostgreSQL fills the first N columns and defaults the rest. Rows: MERGE INSERT and top-level
 # INSERT VALUES / SELECT, fewer and equal values, a star of a known and of an unknown source, a CTE star, an identity
-# table without and with a column list. Oracle raises ORA-00947 for fewer values (an error on both sides); its
-# catalogue has no identity flag, so an identity table without a column list stops with ORA-00947 there (known).
+# table without and with a column list (the translation writes the list). Oracle raises ORA-00947 for fewer values (an
+# error on both sides).
 
 IDENT = "SELECT name, qty FROM t_ident"
-# known_error: the error class of the strict engine harness of P1 (check_tsql_engines.error_class: ORA-00947 is in the
-# ORA-009xx "syntax" class); the harness of this branch reads only "known"
-ORACLE_NO_IDENTITY_FLAG = {"refuse": None, "warnings": [], "known": "by_design", "known_error": "syntax"}
 
 
 def insert_cases():
@@ -197,7 +182,7 @@ def insert_cases():
          "s.qty);", M_TARGET, None),
         ("merge_identity_no_list", "MERGE INSERT without a column list into an identity table",
          "MERGE t_ident AS t USING m_source AS s ON t.qty = s.qty WHEN NOT MATCHED THEN INSERT VALUES (s.val, "
-         "s.qty);", IDENT, {"postgres": refused("R25"), "oracle": ORACLE_NO_IDENTITY_FLAG}),
+         "s.qty);", IDENT, None),
         ("merge_identity_list", "MERGE INSERT with a column list into an identity table",
          "MERGE t_ident AS t USING m_source AS s ON t.qty = s.qty WHEN NOT MATCHED THEN INSERT (name, qty) VALUES "
          "(s.val, s.qty);", IDENT, None),
@@ -213,8 +198,7 @@ def insert_cases():
         ("derived_star_unknown", "INSERT SELECT * of a derived table whose columns are not known: R25",
          "INSERT INTO m_target SELECT * FROM (SELECT * FROM m_source WHERE id = 7) d", M_TARGET, None),
         ("identity_values_no_list", "INSERT VALUES without a column list into an identity table",
-         "INSERT INTO t_ident VALUES ('z', 9)", IDENT, {"postgres": refused("R25"),
-                                                       "oracle": ORACLE_NO_IDENTITY_FLAG}),
+         "INSERT INTO t_ident VALUES ('z', 9)", IDENT, None),
     ]
     out = []
     for slug, why, tsql, check, expect in rows:
@@ -224,8 +208,8 @@ def insert_cases():
     return out
 
 
-# -- B2: the stored type of a computed column (K05) ------------------------------------------------------------------
-# Class: the table above tsql_dml.computed_result_type (SQL Server type precedence, decimal precision and scale of
+# -- the stored type of a computed column (K05) ------------------------------------------------------------------
+# Class: the table above tsql_ddl.computed_result_type (SQL Server type precedence, decimal precision and scale of
 # + - *, money, int types, literals). Each row creates a table with a computed column, inserts rows and reads them
 # back (the T-SQL check on SQL Server, the same statements as the native check on the targets: the T-SQL check of a DDL
 # case holds several statements). Rows: decimal * / + / - with different scales, int and money mixes, money * money
@@ -276,8 +260,8 @@ def k05_cases():
     return out
 
 
-# -- F6: ALTER COLUMN to another type (K02) --------------------------------------------------------------------------
-# Class: the table above tsql_dml.k02_change_problem (the catalogue type and the new type). Rows: same type with NOT
+# -- ALTER COLUMN to another type (K02) --------------------------------------------------------------------------
+# Class: the table above tsql_ddl.k02_change_problem (the catalogue type and the new type). Rows: same type with NOT
 # NULL, text wider / narrower (fits, cuts) / to nvarchar / from nvarchar, int wider and narrower, int to decimal,
 # decimal wider and with less scale (rounding), money to int and to decimal, decimal to money; the refused rows
 # (decimal to int, float, datetime to datetime2, text <-> number, date to datetime). Oracle raises ORA-01440 for a
@@ -328,10 +312,10 @@ def k02_cases():
     return out
 
 
-# -- F9: a text literal written into a column of another type (M02) --------------------------------------------------
-# Class: the table above tsql_dml._text_value (the column type and the text). Rows: '' and signed integers into int
-# (UPDATE, INSERT, multi-row VALUES, MERGE, UPDATE .. FROM), a number text and '' into decimal, '' and a currency text
-# into money, an exponent, '' and '-' into float, bit words and numbers, '' into date and
+# -- a text literal written into a column of another type (M02) --------------------------------------------------
+# Class: the table above tsql_write_values._text_value (the column type and the text). Rows: '' and signed integers into
+# int (UPDATE, INSERT, multi-row VALUES, MERGE, UPDATE .. FROM), a number text and '' into decimal, '' and a currency
+# text into money, an exponent, '' and '-' into float, bit words and numbers, '' into date and
 # uniqueidentifier, the refused integer texts; '' into a text column stays the accepted Oracle difference (W01).
 
 def text_value_cases():
@@ -347,7 +331,7 @@ def text_value_cases():
         ("decimal_text", "UPDATE orders SET discount_pct = ' 2.345 ' WHERE order_id = 1001", pri, None),
         ("decimal_blank", "UPDATE orders SET discount_pct = '' WHERE order_id = 1001", pri, both25),
         ("money_blank", "UPDATE orders SET total_amount = '' WHERE order_id = 1002", pri, None),
-        ("money_currency", "UPDATE orders SET total_amount = '$12' WHERE order_id = 1002", pri, both25),
+        ("money_currency", "UPDATE orders SET total_amount = '$12' WHERE order_id = 1002", pri, None),
         ("float_exponent", "UPDATE products SET rating = ' 1e2 ' WHERE product_id = 1",
          "SELECT product_id, rating FROM products", None),
         ("float_blank", "UPDATE products SET rating = '' WHERE product_id = 2",
@@ -379,7 +363,7 @@ def text_value_cases():
     return out
 
 
-# -- F7 / F8: the PostgreSQL row-locator forms (M04, M06, M07, M10, M12) --------------------------------------------
+# -- the PostgreSQL row-locator forms (M04, M06, M07, M10, M12) --------------------------------------------
 # Class: every PostgreSQL form that finds the target rows again by ctid. ctid is unique only inside one table; on a
 # partitioned table (loc_part: PostgreSQL range partitions, a plain table on SQL Server and Oracle; the catalogue
 # reads relkind 'p' as a table) the same ctid stands in each partition, so the forms compare (tableoid, ctid). Rows:
@@ -433,7 +417,7 @@ def _rows(prefix, rows, rules):
     return out
 
 
-# -- N1: a W01 that another rule raised stays after M02 ---------------------------------------------------------------
+# -- a W01 that another rule raised stays after M02 ---------------------------------------------------------------
 # Class: every write in which M02 rewrites a text literal while a W01 of another source stands: the column form of
 # ``col = ''`` (L06, Oracle stores the '' rows as NULL), LEN of a text column, a '' that M02 itself
 # turns into 0. Customer 4 has note '' (NULL on Oracle), so Oracle changes one row less: the difference is known, and
@@ -456,7 +440,7 @@ def n1_cases():
     return _rows("n1_", rows, ["M02", "L06"])
 
 
-# -- N7: a text literal in parentheses written into a typed column (M02) ---------------------------------------------
+# -- a text literal in parentheses written into a typed column (M02) ---------------------------------------------
 # Class: the value of a write is a text literal inside one or more parentheses: SQL Server converts it as the bare
 # literal. Rows: '' and a number text into int (UPDATE, nested, INSERT VALUES), '' into decimal (Msg 8114: R25),
 # '' into a text column (the known Oracle difference).
@@ -477,9 +461,9 @@ def paren_cases():
     return _rows("paren_", rows, ["M02"])
 
 
-# -- N5: a sign followed by blanks in a text written into a number column (M02) ---------------------------------------
-# Class: the table above tsql_dml._text_value, by column type, for '- 5', '+ 5', ' -5 ' and an exponent: SQL Server
-# 2022 accepts blanks after the sign for int types, decimal, money and bit, and raises Msg 8114 for float.
+# -- a sign followed by blanks in a text written into a number column (M02) ---------------------------------------
+# Class: the table above tsql_write_values._text_value, by column type, for '- 5', '+ 5', ' -5 ' and an exponent: SQL
+# Server 2022 accepts blanks after the sign for int types, decimal, money and bit, and raises Msg 8114 for float.
 
 def sign_cases():
     both25 = {"oracle": refused("R25"), "postgres": refused("R25")}
@@ -503,7 +487,7 @@ def sign_cases():
     return _rows("sign_", rows, ["M02"])
 
 
-# -- N2 / N3 / N4: the clauses and the literal types of a computed column (K05) ---------------------------------------
+# -- the clauses and the literal types of a computed column (K05) ---------------------------------------
 # Class: the modifiers of ``c AS (expr)``: PERSISTED (Oracle has no such word: its virtual column already gives the
 # value), PERSISTED NOT NULL (both targets must keep NOT NULL: SQL Server raises Msg 515 for a NULL result), another
 # column constraint after it (UNIQUE: Msg 2627); and the decisive literal rows of K05: an int literal counts as
@@ -544,7 +528,7 @@ def computed_cases():
     return out
 
 
-# -- N6: a column type whose target type holds a wider range (K01, K02) -----------------------------------------------
+# -- a column type whose target type holds a wider range (K01, K02) -----------------------------------------------
 # Class: a T-SQL type that maps to a target type with a wider range: smallmoney (-214748.3648 .. 214748.3647) is
 # NUMBER(10,4) / numeric(10,4) (up to 999999.9999); tinyint and the Oracle bit already carry a CHECK. CREATE TABLE
 # keeps the SQL Server range with a CHECK (Msg 8115 on SQL Server, a check error on the targets); ALTER COLUMN to such
@@ -596,8 +580,7 @@ def sm_alter_cases():
 # (M08: a text expression in a write filter that the rules cannot type: R19; the batch, P1 with the
 # query and expression rules of T2-T4, types LEFT, RIGHT and + on Oracle and + on PostgreSQL, so those rows run;
 # the expectations follow the batch), (Oracle
-# TRUNCATE of a table without identity: R47 while the catalogue has no identity flag), (a UNIQUE
-# index on a nullable column: SQL Server allows one NULL, both targets many: known), (M01 with N'..'
+# TRUNCATE of a table without identity: R47 while the catalogue has no identity flag), (M01 with N'..'
 # and plain text in one VALUES column; with nchar_keep the N stays, as on a WE8MSWIN1252 database for a character
 # outside it: ORA-12704 in UNION ALL), (the M13 DELETE-only MERGE on a table whose first column is an
 # identity), K01 text sizes over the Oracle STANDARD limits: R25 with the size that fits.
@@ -606,8 +589,6 @@ def review_cases():
     r19 = {"oracle": refused("R19"), "postgres": refused("R19")}
     both25 = {"oracle": refused("R25"), "postgres": refused("R25")}
     ora25 = {"oracle": refused("R25")}
-    known_both = {"oracle": {"refuse": None, "warnings": ["W14"], "known": "by_design"},
-                  "postgres": {"refuse": None, "warnings": [], "known": "by_design"}}
     rows = [
         ("m08_left", "UPDATE m_target SET qty = 0 WHERE LEFT(val, 1) = 'a'", M_TARGET, {"postgres": refused("R19")}),
         ("m08_right", "UPDATE m_target SET qty = 0 WHERE RIGHT(val, 1) = 'b'", M_TARGET,
@@ -621,7 +602,7 @@ def review_cases():
         ("m15_truncate_no_identity", "TRUNCATE TABLE m_source_dup", "SELECT id, val FROM m_source_dup",
          {"oracle": runs(warnings=["W14"])}),
         ("k04_unique_nullable", "CREATE UNIQUE INDEX m_target_ux ON m_target (val)",
-         "INSERT INTO m_target (id, val, qty) VALUES (8, NULL, 1); SELECT id, val FROM m_target", known_both),
+         "INSERT INTO m_target (id, val, qty) VALUES (8, NULL, 1); SELECT id, val FROM m_target", None),
         ("m01_mixed_national", "INSERT INTO customers (customer_id, code, name, is_active) VALUES (105, 'C105', "
                                "N'新山 Kedai', 1), (106, 'C106', 'Kedai Ali', 1)",
          "SELECT customer_id, code, name, is_active FROM customers WHERE customer_id > 100", None),
@@ -654,123 +635,13 @@ def review_cases():
     return out
 
 
-# (group, generator) in file order; the ALTER cases (k02_cases, sm_alter_cases) stay last (the module docstring)
-GENERATORS = [("writes", m06_cases), ("writes", m07_cases), ("writes", insert_cases), ("writes", k05_cases),
-              ("writes", text_value_cases), ("writes", locator_cases),
-              ("inputs", n1_cases), ("inputs", paren_cases), ("inputs", sign_cases), ("inputs", computed_cases),
-              ("inputs", smallmoney_cases), ("inputs", review_cases),
-              ("writes", k02_cases), ("inputs", sm_alter_cases)]
+GENERATORS = [m06_cases, m07_cases, insert_cases, k05_cases, text_value_cases, locator_cases, n1_cases, paren_cases,
+              sign_cases, computed_cases, smallmoney_cases, review_cases, k02_cases, sm_alter_cases]
 
 
 def all_cases():
-    out = []
-    for group, gen in GENERATORS:
-        for item in gen():
-            item["group"] = group
-            item["id"] = PREFIXES[group] + item["slug"]
-            out.append(item)
-    ids = [c["id"] for c in out]
-    if len(ids) != len(set(ids)):
-        raise SystemExit("duplicate case ids")
-    return out
-
-
-# -- recording -----------------------------------------------------------------------------------------------------
-
-def reference(item, db):
-    """expect.mssql of one case: the SQL Server run of its T-SQL and check in one rolled-back transaction."""
-    import check_tsql_engines as cte
-    ref, ref_chk = cte.go("mssql", item["tsql"], item.get("check"), db)
-    out = {"columns": None, "rows": None, "row_count": None, "affected": None, "check_columns": None,
-           "check_rows": None, "check_row_count": None, "error": None, "truncated": False}
-    if not ref["ok"]:
-        out["error"] = ref["error"]
-        return out
-    if ref_chk is not None and not ref_chk["ok"]:
-        out["error"] = ref_chk["error"]
-        return out
-    out["affected"] = ref.get("affected")
-    if ref.get("result_sets"):
-        out["columns"], out["rows"], out["row_count"] = ref["columns"], ref["rows"], ref["row_count"]
-    if ref_chk is not None:
-        out["check_columns"], out["check_rows"] = ref_chk["columns"], ref_chk["rows"]
-        out["check_row_count"] = ref_chk["row_count"]
-    return out
-
-
-def corpus_case(item, mssql):
-    target = {t: dict(item[t], sql=None) for t in ("oracle", "postgres")}
-    for t in target:
-        extra = {k: target[t][k] for k in ("known_error", "known_rows") if target[t].get(k) is not None}
-        target[t] = {"sql": None, "refuse": target[t].get("refuse"), "warnings": list(target[t].get("warnings") or []),
-                     "known": target[t].get("known"), **extra}
-    return {
-        "id": item["id"], "category": "dml", "rules": item["rules"], "probe": None, "why": item["why"],
-        "tsql": item["tsql"], "mode": "write", "options": dict(item.get("options") or {}), "schema": "fixture",
-        "db": dict(DB),
-        "check": item.get("check"), "ordered": item.get("ordered", False),
-        "expect": {"mssql": mssql, "oracle": target["oracle"], "postgres": target["postgres"]},
-        "proof": {"oracle": None, "postgres": None},
-        "proof_check": item.get("proof_check") or {"oracle": None, "postgres": None},
-    }
-
-
-def _same_input(item, old):
-    """True when a recorded case ran the same SQL Server statements as the generated one."""
-    return old is not None and old.get("tsql") == item["tsql"] and old.get("check") == item.get("check")
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--list", action="store_true", help="print the case ids and expectations")
-    parser.add_argument("--write", action="store_true", help="record the SQL Server results and write dml.json")
-    parser.add_argument("--group", action="append", choices=sorted(PREFIXES),
-                        help="the groups whose SQL Server results --write records (the others keep theirs)")
-    parser.add_argument("--db", help="the private dml database of the SQL Server run (for example tsqlt_dml)")
-    parser.add_argument("--env-dir", help="folder of dbs.env and dbs-mssql.env")
-    args = parser.parse_args(argv)
-    items = all_cases()
-    if args.list or not args.write:
-        for item in items:
-            print("%-60s oracle=%s postgres=%s" % (item["id"], item["oracle"].get("refuse") or "runs",
-                                                   item["postgres"].get("refuse") or "runs"))
-        print("%d cases" % len(items))
-        return 0
-    if not args.db or not args.group:
-        parser.error("--write needs --db and --group")
-    with open(CORPUS, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    old = {c["id"]: c for c in doc["cases"]}
-    for item in items:
-        if item["group"] not in args.group and not _same_input(item, old.get(item["id"])):
-            raise SystemExit("%s: no recorded SQL Server result for this input (add --group %s)" % (
-                item["id"], item["group"]))
-    sys.path.insert(0, str(TOOL_DIR / "tests" / "engines"))
-    import check_tsql_engines as cte
-    if args.env_dir:
-        cte.eng.set_env_dir(args.env_dir)
-    if not cte.eng.exists_db("mssql", args.db):
-        # a missing database gives a login error for every case, which would be recorded as the SQL Server result
-        raise SystemExit("the SQL Server database %s does not exist (build it with check_tsql_engines.py --db-prefix "
-                         "P --keep-dbs --category dml)" % args.db)
-    new = []
-    for item in items:
-        if item["group"] not in args.group:
-            new.append(corpus_case(item, old[item["id"]]["expect"]["mssql"]))
-            continue
-        mssql = reference(item, args.db)
-        new.append(corpus_case(item, mssql))
-        print("%-60s %s" % (item["id"], ("error: " + mssql["error"][:90]) if mssql["error"] else
-                            "affected %s, %s check rows" % (mssql["affected"], mssql["check_row_count"])))
-    cte.eng.close_all()
-    prefixes = tuple(PREFIXES.values())
-    doc["cases"] = [c for c in doc["cases"] if not c["id"].startswith(prefixes)] + new
-    with open(CORPUS, "w", encoding="utf-8") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=1)
-        handle.write("\n")
-    print("wrote %d cases into %s" % (len(new), CORPUS))
-    return 0
+    return [item for make in GENERATORS for item in make()]
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(corpus_cases.run(corpus_cases.OWNERS["dml"], all_cases, __doc__))

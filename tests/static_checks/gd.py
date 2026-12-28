@@ -1,32 +1,32 @@
-"""Static checks of group GD (names and coverage) of.
+"""Static checks of the binding of names: only ``_column_keys`` and ``_type_proxy`` write ``tsql_col``, no catalogue
+table lookup outside the resolver (``name_owner``), and the deep shapes (a 1,000-row VALUES and a 1,000-branch UNION
+ALL give no RecursionError).
 
-Its levers: ``name_owner_check`` (only ``_column_keys`` and ``_type_proxy`` write ``tsql_col``; no catalogue table
-lookup outside the resolver) and the deep-shape check (a 1,000-row VALUES and a 1,000-branch UNION ALL give no
-RecursionError).
-
-* ``name_owner``: an AST scan of the translator modules. The resolver ``tsql._column_keys`` computes the binding of
-  every column, ``tsql.type_tree`` and ``tsql._type_proxy`` store it (``meta["tsql_col"]``); the only other writers
-  are the rules in ``COPIES``, which build a new reference to a column and give it the key of the relation record or
-  of the star that they write out. A new writer fails. A catalogue table lookup (``schema.table(..)``) is made only
-  by the table and column binders (``BINDERS``) and by the readers in ``TABLE_READERS``, which read a table for
-  another question (unique keys, an object id); a new reader fails. ``cte_target_column`` has one caller, the
-  resolver; ``write_values``, ``assignment_slots``, ``_covered``, ``final_slots``, ``_slot_value`` and
-  ``_derived_items`` find no catalogue column by its name: they read the binding (``rc.column``).
-  A ``tsql_col`` write in every form (``meta.update``,
-  ``meta.setdefault``, a tuple store) and a lookup through a local name of the catalogue count, with a control for
-  each shape.
-* ``derived_name_pairs``: a correlated reference to an
-  outer derived table or CTE column gives the same translation with and without its qualifier, on both targets .
-* ``name_bindings``: the binding of the conversion point (``write_values``) and of P7 on the V4 / T1 forms (a CTE
-  with the name of a catalogue table, a CTE column with the name of another base column, a CTE column list), in
-  writes and reads, on both targets.
+* ``name_owner``: an AST scan of the translator modules. The resolver ``tsql_typing._column_keys`` computes the
+  binding of every column, ``tsql_typing.type_tree`` and ``tsql_typing._type_proxy`` store it (``meta["tsql_col"]``);
+  the only other writers are the rules in ``COPIES``, which build a new reference to a column and give it the key of
+  the relation record or of the star that they write out. A new writer fails. A catalogue table lookup
+  (``schema.table(..)``) is made only by the table and column binders (``BINDERS``) and by the readers in
+  ``TABLE_READERS``, which read a table for another question (unique keys, an object id); a new reader fails.
+  ``cte_target_column`` has one caller, the resolver; ``write_values``, ``assignment_slots``, ``_covered``,
+  ``final_slots``, ``_slot_value`` and ``_derived_items`` find no catalogue column by its name: they read the binding
+  (``rc.column``). A ``tsql_col`` write in every form (``meta.update``, ``meta.setdefault``, a tuple store) and a
+  lookup through a local name of the catalogue count, with a control for each shape.
+* ``derived_name_pairs``: a correlated reference to an outer derived table or CTE column gives the same translation
+  with and without its qualifier, on both targets.
+* ``name_bindings``: the binding of the conversion point (``write_values``) and of P7 on the V4 / T1 forms (a CTE with
+  the name of a catalogue table, a CTE column with the name of another base column, a CTE column list), in writes and
+  reads, on both targets.
 * ``values_spelling``: V5, the references of a ``*`` over a VALUES list with a quoted mixed-case column list have the
   spelling of the list on PostgreSQL, and so does a qualified reference ``v.Price`` that the user wrote.
-* ``set_operation_slots``: H1, INSERT .. SELECT of a text column with UNION, EXCEPT or INTERSECT translates on both
+* ``set_operation_slots``: INSERT .. SELECT of a text column with UNION, EXCEPT or INTERSECT translates on both
   targets (the final check follows the MIN of the T05 wrapper).
-* ``deep_shapes``: the GD walkers have no recursion (AST, and a 1,000-branch chain under a low recursion limit), and
-  a 1,000-row INSERT VALUES, a 1,000-branch UNION ALL INSERT .. SELECT and read translate with no RecursionError on
-  both targets; a RecursionError names the function that recursed.
+* ``mark_keys``: every ``tsql_`` key of ``node.meta`` has a writer and a reader in the translator modules, because a
+  key with a spelling error reads as no mark. ``HOOK_KEYS`` are written by code outside these modules, ``DEAD_KEYS``
+  are known keys with one side only.
+* ``deep_shapes``: the walkers have no recursion (AST, and a 1,000-branch chain under a low recursion limit), and a
+  1,000-row INSERT VALUES, a 1,000-branch UNION ALL INSERT .. SELECT and read translate with no RecursionError on both
+  targets; a RecursionError names the function that recursed.
 """
 
 import ast
@@ -35,28 +35,29 @@ import re
 import sys
 import traceback
 
-MODULES = ("tsql.py", "tsql_base.py", "tsql_dates.py", "tsql_dml.py", "tsql_expr.py", "tsql_literals.py",
-           "tsql_names.py", "tsql_odoo.py", "tsql_query.py", "tsql_edges.py", "tsql_binding.py", "tsql_owner.py",
-           "tsql_convert.py", "tsql_schema.py")
-OWNER = {("tsql.py", "type_tree"), ("tsql.py", "_type_proxy")}
+from . import source_index
+from .helpers import refused
+
+OWNER = ("type_tree", "_type_proxy")
 COPIES = {
-    ("tsql_names.py", "n08_expand_star"): "N08 writes out the * of a PostgreSQL select from the catalogue columns",
-    ("tsql_query.py", "_table_as_derived"): "a catalogue table as a derived table: its columns",
-    ("tsql_query.py", "_unpivot_stars"): "the * of an UNPIVOT source from _star_columns",
-    ("tsql_query.py", "_t05_stars"): "the * of a merging select from _star_columns",
-    ("tsql_query.py", "_expand_set_stars"): "the * of a set-operation branch from _star_columns",
-    ("tsql_expr.py", "_expand_write_stars"): "the * of a written row from _write_star_columns",
-    ("tsql_dml.py", "m07_cte_target"): "M07 writes the base columns of the CTE items",
+    "n08_expand_star": "N08 writes out the * of a PostgreSQL query or OUTPUT clause from the catalogue columns",
+    "user_ref": "the reference of a query rule to a column that it found: the key of that column",
+    "_bind_order_names": "the bare ORDER BY names of a select that Q13 gives a derived table",
+    "_expand_write_stars": "the * of a written row from _star_sources",
+    "m07_cte_target": "M07 writes the base columns of the CTE items",
+    "expand_star": "the shared expansion of a * from the output columns",
 }
-BINDERS = {("tsql.py", "_resolve_tables"), ("tsql.py", "_own_from_aliases"), ("tsql.py", "_relations"),
-           ("tsql.py", "_column_keys")}
+BINDERS = ("_resolve_tables", "_own_from_aliases", "_relations", "_column_keys", "_pivot_info", "_qualify_hidden_names")
 TABLE_READERS = {
-    ("tsql.py", "_unique_order"): "V01: the unique keys of a table",
-    ("tsql.py", "_v01_key_order"): "V01: the unique keys of a table",
-    ("tsql.py", "_unique_where"): "V01: the unique keys of a table",
-    ("tsql_dml.py", "_table_info"): "the M rules: the table of a write target",
-    ("tsql_query.py", "_object_id"): "OBJECT_ID of a table name",
+    "group_alias_check": "GROUP BY of a name that is an alias of the select list and no column of the FROM tables",
+    "_catalogue_table": "V01: the table whose keys a SELECT assignment reads",
+    "_name_existing": "K rules: the table or view that a DROP or an ALTER TABLE names",
+    "_object_id": "OBJECT_ID of a table name",
+    "table_info": "the shared lookup of a table of a write target",
+    "_rename_table": "R25: a table that the home database holds and the linked database does not (Msg 208)",
 }
+HOOK_KEYS = {"tsql_user_ref": "a rule marks a copied reference to a name of the user; the rename pass reads it"}
+DEAD_KEYS = {}
 CONSUMERS = ("write_values", "assignment_slots", "_covered", "final_slots", "_slot_value", "_derived_items")
 
 
@@ -109,7 +110,7 @@ def _writes_col(node):
             else:
                 keys.append(arg.value if isinstance(arg, ast.Constant) else None)
         return "tsql_col" in keys or (node.func.attr == "update" and None in keys)
-    targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+    targets = list(node.targets) if isinstance(node, ast.Assign) else [node.target] if isinstance(
         node, (ast.AugAssign, ast.AnnAssign)) else []
     while targets:
         target = targets.pop()
@@ -155,8 +156,10 @@ def _calls(function, name):
 
 def name_owner(env):
     writers, lookups, callers = set(), set(), set()
-    for file_name in MODULES:
-        for name, function in _functions(env.tree(file_name)):
+    owner, copies, binders, readers = (source_index.places(keys) for keys in (OWNER, COPIES, BINDERS, TABLE_READERS))
+    resolver = source_index.places(["_column_keys"])
+    for file_name in source_index.modules():
+        for name, function in _functions(source_index.tree_of(file_name)):
             own = list(_own_nodes(function))
             aliases = _schema_aliases(function)
             if any(_writes_col(n) for n in own):
@@ -165,24 +168,26 @@ def name_owner(env):
                 lookups.add((file_name, name))
             if _calls(function, "cte_target_column"):
                 callers.add((file_name, name))
-    extra = sorted(writers - OWNER - set(COPIES))
-    env.check("only the resolver (tsql._column_keys through type_tree and _type_proxy) and the declared copying rules "
+    extra = sorted(writers - owner - copies)
+    env.check("only the resolver (tsql_typing._column_keys through type_tree and _type_proxy) and the declared copying rules "
               "write meta['tsql_col']", not extra, extra)
-    env.check("the resolver stores the bindings of tsql._column_keys (type_tree and _type_proxy write tsql_col)",
-              OWNER <= writers, sorted(OWNER - writers))
-    stale = sorted((set(COPIES) - writers) | (set(TABLE_READERS) - lookups))
+    env.check("the resolver stores the bindings of tsql_typing._column_keys (type_tree and _type_proxy write tsql_col)",
+              len(owner) == len(OWNER) and owner <= writers, sorted(owner - writers))
+    stale = sorted((copies - writers) | (readers - lookups)) + source_index.undefined(COPIES) \
+        + source_index.undefined(TABLE_READERS)
     env.check("the declared copying rules and table readers are current (each still writes tsql_col or looks up a "
               "table)", not stale, stale)
-    extra = sorted(lookups - BINDERS - set(TABLE_READERS))
+    extra = sorted(lookups - binders - readers)
     env.check("no catalogue table lookup (schema.table) outside the table and column binders and the declared "
               "readers", not extra, extra)
-    env.check("the column binder looks up catalogue tables itself (tsql._column_keys, tsql._relations)",
-              {("tsql.py", "_column_keys"), ("tsql.py", "_relations")} <= lookups, sorted(lookups & BINDERS))
-    env.check("cte_target_column has one caller, the scoped resolver tsql._column_keys",
-              callers == {("tsql.py", "_column_keys")}, sorted(callers))
+    env.check("the column binder looks up catalogue tables itself (tsql_typing._column_keys, _relations)",
+              len(resolver) == 1 and resolver | source_index.places(["_relations"]) <= lookups,
+              sorted(lookups & binders))
+    env.check("cte_target_column has one caller, the scoped resolver tsql_typing._column_keys",
+              len(resolver) == 1 and callers == resolver, sorted(callers))
     found = []
     for name in CONSUMERS:
-        function = env.function("tsql_expr.py", name)
+        function = source_index.function(name)
         if function is None:
             found.append((name, "missing"))
             continue
@@ -215,50 +220,43 @@ def name_owner(env):
             missed.append(label)
     env.check("control: the name-owner scan finds each shape of L2 (%s)"
               % ", ".join(controls), not missed, missed)
-    keys = env.function("tsql.py", "_column_keys")
-    text = ast.unparse(keys) if keys is not None else ""
-    env.check("tsql._column_keys binds the columns that the scopes did not bind through the visible relations, a CTE "
-              "before a catalogue table (_relations, _visible_info, _cte_reference)",
-              all(word in text for word in ("_relations(", "_visible_info(", "_cte_reference(")), None)
+    asked = source_index.calls_of(source_index.function("_column_keys"))
+    env.check("tsql_typing._column_keys binds the columns that the scopes did not bind through the visible relations, a CTE "
+              "before a catalogue table (_relations, _visible_info, tsql_binding.cte_of)",
+              {"_relations", "_visible_info", "cte_of"} <= asked, sorted(asked))
 
 
 def _bound_at_conversion(env, text, target):
     """[(table name, column name) or None] of the write_values of ``text`` at the conversion point."""
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_assign
     seen = []
-    original = tsql_expr.assign_conversion
+    original = tsql_assign.assign_conversion
 
     def capture(root, rc):
         try:
             seen.extend((g.column.table[-1] if g.column.table else None, g.column.name.lower())
-                        for g in tsql_expr.write_values(root, rc))
+                        for g in tsql_assign.write_values(root, rc))
         except Exception as exc:
             seen.append(repr(exc))
         return original(root, rc)
-    tsql_expr.assign_conversion = capture
-    try:
+    with env.patched("assign_conversion", capture):
         env.translate(text, target, mode="write")
-    finally:
-        tsql_expr.assign_conversion = original
     return seen
 
 
 def _keys_after_p7(env, text, target, mode):
     """{column text: catalogue key or None} of the statement after P7."""
-    from tsql_translator import tsql
+    from tsql_translator import tsql_typing
     from sqlglot import exp
     seen = {}
-    original = tsql.p7_types
+    original = tsql_typing.p7_types
 
     def capture(root, rc):
         original(root, rc)
         for column in root.find_all(exp.Column):
             seen.setdefault(column.sql(dialect="tsql").lower(), column.meta_get("tsql_col"))
-    tsql.p7_types = capture
-    try:
+    with env.patched("p7_types", capture):
         env.translate(text, target, mode=mode)
-    finally:
-        tsql.p7_types = original
     return seen
 
 
@@ -314,11 +312,6 @@ def name_bindings(env):
     for text, test in expected:
         for target in env.targets:
             result = env.translate(text, target, mode="write")
-            if target == "oracle" and "FROM dbo.m_source) MERGE" in text:
-                env.check("oracle: a CTE that reads the table of its own name is refused (ORA-32039) "
-                          "(%s)" % text[:90], not result.ok and "of its own name" in result.refusal.message,
-                          result.refusal or result.sql)
-                continue
             env.check("%s: the translation converts for the bound column (%s)" % (target, text[:90]),
                       result.ok and test(result.sql), result.refusal or result.sql)
 
@@ -377,7 +370,7 @@ def derived_name_pairs(env):
             qualified = env.translate(text.format(ref="%s.%s" % (alias, name)), target, category=category)
             unqualified = re.sub(r"(?i)\b%s\.(%s)\b" % (re.escape(alias), re.escape(name)), r"\1",
                                  qualified.sql) if qualified.ok else None
-            env.check("B3 pair on %s: %s .. gives the same translation with %s and with %s.%s" % (
+            env.check("pair on %s: %s .. gives the same translation with %s and with %s.%s" % (
                 target, text.format(ref=name)[:60], name, alias, name),
                 bare.ok and qualified.ok and bare.sql == unqualified,
                 (bare.sql or bare.refusal, unqualified or qualified.refusal))
@@ -392,29 +385,24 @@ def set_operation_slots(env):
     for text in forms:
         for target in env.targets:
             result = env.translate(text, target, mode="write")
-            env.check("%s: H1 translates, the final check follows MIN(u_.c) of T05 (%s)" % (target, text[:90]),
+            env.check("%s: the write translates, the final check follows MIN(u_.c) of T05 (%s)" % (target, text[:90]),
                       result.ok and "MIN(" in result.sql.upper(), result.refusal)
-    from tsql_translator import tsql_expr
-    original = tsql_expr.assign_coverage
+    from tsql_translator import tsql_assign
+    original = tsql_assign.assign_coverage
 
     def drop_slots(root, rc):
         original(root, rc)
         for node in root.walk():
             node.meta.pop("tsql_slot", None)
-    tsql_expr.assign_coverage = drop_slots
-    try:
+    with env.patched("assign_coverage", drop_slots):
         result = env.translate(forms[0], "postgres", mode="write")
-    finally:
-        tsql_expr.assign_coverage = original
-    env.check("negative control: without the slot marks of the coverage check the H1 form is refused (the final check "
-              "does not pass the MIN on its own)", not result.ok and result.refusal.id == "R25",
+    env.check("negative control: without the slot marks of the coverage check the form is refused (the final check "
+              "does not pass the MIN on its own)", refused(result, internal=True),
               result.refusal or result.sql)
 
 
-WALKERS = [("tsql_expr.py", "_branches"), ("tsql_expr.py", "_source_rows"), ("tsql_expr.py", "_coverage_leaves"),
-           ("tsql_expr.py", "_derived_items"), ("tsql_expr.py", "_derived_source"),
-           ("tsql_query.py", "_output_branches"), ("tsql.py", "_visible_holders"), ("tsql.py", "_visible_info"),
-           ("tsql.py", "_relations")]
+WALKERS = ("_branches", "_source_rows", "_coverage_leaves", "_derived_items", "_derived_source",
+           "_output_branches", "_visible_holders", "_visible_info", "_relations")
 
 
 def _recursive(function):
@@ -445,29 +433,82 @@ def _recursing(env, text, target, mode):
             counts = collections.Counter("%s:%s" % (f.filename.rsplit("/", 1)[-1], f.name) for f in frames)
             seen["function"] = counts.most_common(1)[0][0] if counts else "?"
             raise
-    tsql._pipeline = wrapped
-    try:
+    with env.patched("_pipeline", wrapped):
         result = env.translate(text, target, mode=mode)
-    finally:
-        tsql._pipeline = original
     return result.ok, result.refusal.id if result.refusal else None, seen.get("function")
+
+
+def _constants():
+    out = {}
+    for name in source_index.files():
+        for statement in source_index.tree_of(name).body:
+            if isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Constant) \
+                    and isinstance(statement.value.value, str):
+                for target in statement.targets:
+                    if isinstance(target, ast.Name):
+                        out.setdefault(target.id, set()).add(statement.value.value)
+    return out
+
+
+def _mark_uses(tree, constants):
+    def keys(node):
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else set()
+        return constants.get(getattr(node, "id", getattr(node, "attr", None)), set())
+    written, read = set(), set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript) and _is_meta(node.value):
+            (written if isinstance(node.ctx, ast.Store) else read).update(keys(node.slice))
+        elif isinstance(node, ast.Compare) and any(_is_meta(c) for c in node.comparators):
+            read |= keys(node.left)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "meta" and node.args:
+            read |= keys(node.args[0])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            method, on_meta = node.func.attr, _is_meta(node.func.value)
+            if method == "update" and on_meta:
+                written |= {k.arg for k in node.keywords if k.arg}
+                for arg in node.args:
+                    for key in arg.keys if isinstance(arg, ast.Dict) else ():
+                        written |= keys(key)
+            elif node.args and (method == "meta_get" or on_meta and method in ("get", "pop", "setdefault")):
+                (written if method == "setdefault" else read).update(keys(node.args[0]))
+    return written, read
+
+
+def mark_keys(env):
+    constants = _constants()
+    written, read = set(), set()
+    for name in source_index.files():
+        found = _mark_uses(source_index.tree_of(name), constants)
+        written |= found[0]
+        read |= found[1]
+    one_sided = {key for key in written ^ read if key.startswith("tsql_")} - set(HOOK_KEYS)
+    env.check("every tsql_ key of node.meta has a writer and a reader", not one_sided - set(DEAD_KEYS),
+              sorted(one_sided - set(DEAD_KEYS)))
+    env.check("the known keys of one side are current", not set(DEAD_KEYS) - one_sided,
+              sorted(set(DEAD_KEYS) - one_sided))
+    control = _mark_uses(ast.parse("n.meta['tsql_a'] = 1\nn.meta_get('tsql_b')\nn.meta.update({'tsql_c': 1})\n"
+                                   "'tsql_d' in n.meta\nn.meta.setdefault(KEY, 2)\n"), {"KEY": {"tsql_e"}})
+    env.check("control: each form of a write and a read of a key is found",
+              control == ({"tsql_a", "tsql_c", "tsql_e"}, {"tsql_b", "tsql_d"}), control)
 
 
 def deep_shapes(env):
     found = []
-    for file_name, name in WALKERS:
-        function = env.function(file_name, name)
+    for name in WALKERS:
+        function = source_index.function(name)
         if function is None:
-            found.append((file_name, name, "missing"))
+            found.append((name, "missing"))
         elif _recursive(function):
-            found.append((file_name, name, _recursive(function)))
-    env.check("the GD walkers keep their own stack (no function calls itself: %s)"
-              % ", ".join(n for _, n in WALKERS), not found, found)
+            found.append((name, _recursive(function)))
+    env.check("the name walkers keep their own stack (no function calls itself: %s)"
+              % ", ".join(WALKERS), not found, found)
     import sqlglot
 
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
-    from tsql_translator import tsql_query
+    from tsql_translator import tsql_assign
+    from tsql_translator import tsql_types
+    from tsql_translator import tsql_outputs
     chain = sqlglot.parse_one(" UNION ALL ".join("SELECT %d AS a, 'v%d' AS b" % (i, i) for i in range(1000)),
                               read=tsql_dialects.TsqlX)
     values = sqlglot.parse_one("INSERT INTO t (a) VALUES " + ", ".join("(%d)" % i for i in range(1000)),
@@ -476,9 +517,9 @@ def deep_shapes(env):
     try:
         sys.setrecursionlimit(_depth() + 100)
         try:
-            leaves, merged, _ = tsql_expr._coverage_leaves(chain)
-            deep = [len(tsql_expr._branches(chain, False)), len(tsql_expr._source_rows(chain)), len(leaves), merged,
-                    len(tsql_query._output_branches(chain)), len(tsql_expr._source_rows(values.expression))]
+            leaves, merged, _ = tsql_assign._coverage_leaves(chain)
+            deep = [len(tsql_types._branches(chain, False)), len(tsql_assign._source_rows(chain)), len(leaves), merged,
+                    len(tsql_outputs._output_branches(chain)), len(tsql_assign._source_rows(values.expression))]
         except RecursionError as exc:
             deep = repr(exc)
     finally:
@@ -498,4 +539,5 @@ def deep_shapes(env):
                       (refusal, function))
 
 
-CHECKS = [name_owner, derived_name_pairs, name_bindings, values_spelling, set_operation_slots, deep_shapes]
+CHECKS = [name_owner, derived_name_pairs, name_bindings, values_spelling, set_operation_slots, mark_keys,
+          deep_shapes]

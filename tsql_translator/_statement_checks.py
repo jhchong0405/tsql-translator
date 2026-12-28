@@ -22,6 +22,8 @@ WORD = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*")
 DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
 # A -- comment of Postgres ends at a CR or a LF (scan.l: newline [\n\r]).
 LINE_END = re.compile(r"[\r\n]")
+TSQL_OPEN = re.compile(r"--|/\*|['\"\[]")
+TSQL_CLOSE = {"'": ("'", "string"), '"': ('"', "text in double quotes"), "[": ("]", "name")}
 # A string goes on after its closing quote across white space with a new line and a quote (scan.l: quotecontinue);
 # the part after it keeps the rules of its start, so an E'...' string keeps its backslash escapes.
 QUOTE_CONTINUE = re.compile(r"(?:[ \t\f]|--[^\n\r]*)*[\n\r](?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*'")
@@ -86,8 +88,6 @@ def _skip_space(text, at, cr=True, nest=True):
     return at
 
 
-
-
 def first_words(text, count=6, cr=True, nest=True):
     """The first words of a statement in upper case, after white space, comments and
     opening parentheses. ``cr``: a ``--`` comment also ends at a CR. ``nest``: block
@@ -108,6 +108,29 @@ def first_words(text, count=6, cr=True, nest=True):
     return words
 
 
+def open_token(text):
+    at = 0
+    while True:
+        found = TSQL_OPEN.search(text, at)
+        if not found:
+            return None
+        mark, start = found.group(0), found.start()
+        if mark == "--":
+            at = _line_end(text, start)
+            if at < 0:
+                return None
+        elif mark == "/*":
+            at = _block_end(text, start)
+            if at < 0:
+                return "comment", start
+        else:
+            close, kind = TSQL_CLOSE[mark]
+            at = text.find(close, start + 1)
+            while at >= 0 and text.startswith(close, at + 1):
+                at = text.find(close, at + 2)
+            if at < 0:
+                return kind, start
+            at += 1
 
 
 def _unterminated():
@@ -206,8 +229,6 @@ def pg_statement(text):
             else:
                 at += 1
     return text
-
-
 
 
 def _oracle_tokens(text, cr, q_quotes):

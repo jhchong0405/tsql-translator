@@ -1,5 +1,5 @@
 """Two threads: a translation changes nothing that another thread sees, and another thread changes nothing in a
-running translation. Each probe runs in a new interpreter that imports this same package."""
+running translation. Each check runs in a new interpreter that imports this same package."""
 
 import json
 import os
@@ -34,7 +34,8 @@ def state():
     return [logger.level, list(logger.filters), list(logger.handlers), logger.propagate, logger.disabled,
             sorted(key for key in vars(logger) if key != "_cache")]
 before = state()
-from tsql_translator import translate
+from tsql_translator.embed import Context, translate
+postgres = Context(target="postgres", mode="read")
 stop, logging_runs = threading.Event(), threading.Event()
 count = [0]
 def other():
@@ -49,8 +50,8 @@ def other():
 codes = []
 def work():
     for _ in range(100):
-        warnings = translate("SELECT JSON_VALUE(note, '$.a[') AS v FROM t", "postgres").warnings
-        codes.append("W27" in [n.code for n in warnings])
+        warnings = translate("SELECT JSON_QUERY(note, '$.a[') AS v FROM t", postgres).warnings
+        codes.append("W27" in [n.id for n in warnings])
 logger_thread = threading.Thread(target=other)
 logger_thread.start()
 logging_runs.wait()
@@ -72,14 +73,25 @@ def test_warning_of_another_thread_never_reaches_the_caller():
     assert out == {"w27": [100, True], "warnings": 0, "errors": ["kept"], "same": True}
 
 
-PROVENANCE_PROBE = """
-import json, sys, threading
+REBIND = """
+import sys
+def rebind(old, new, owner):
+    package = owner.rpartition(".")[0]
+    for name, module in list(sys.modules.items()):
+        if name.rpartition(".")[0] == package:
+            for key in [key for key, value in vars(module).items() if value is old]:
+                setattr(module, key, new)
+"""
+
+
+PROVENANCE_PROBE = REBIND + """
+import json, threading
 from sqlglot import exp
-from tsql_translator import translate, tsql_expr, tsql_owner
+from tsql_translator import translate, tsql_final, tsql_owner
 SQL = "SELECT CAST('7' AS int) AS w, CAST(2.5 AS varchar(10)) AS v"
 original_type = exp.Expression.__dict__["type"]
 expected = {target: translate(SQL, target).sql for target in ("oracle", "postgres")}
-original = tsql_expr.final_cast_check
+original = tsql_final.final_cast_check
 reached, changed = threading.Barrier(2, timeout=60), threading.Barrier(2, timeout=60)
 seen = {}
 def held(root, rc):
@@ -89,7 +101,7 @@ def held(root, rc):
         seen["active"] = tsql_owner.active()
         seen["installed"] = exp.Expression.__dict__["type"] is not original_type
     return original(root, rc)
-tsql_expr.final_cast_check = held
+rebind(original, held, original.__module__)
 out = {}
 for target in ("oracle", "postgres"):
     for start_on in (False, True):
@@ -117,7 +129,7 @@ for target in ("oracle", "postgres"):
             scope.__exit__(None, None, None)
         out["%s %s" % (target, "on" if start_on else "off")] = [result["sql"] == expected[target] or result["sql"],
                                                                 seen["active"], seen["installed"]]
-tsql_expr.final_cast_check = original
+rebind(held, original, original.__module__)
 out["restored"] = exp.Expression.__dict__["type"] is original_type and tsql_owner._INSTRUMENTED == 0
 print(json.dumps(out))
 """
@@ -132,9 +144,9 @@ def test_provenance_mode_is_fixed_for_each_translation():
                    "postgres off": [True, False, True], "postgres on": [True, True, True], "restored": True}, out
 
 
-LOGGER_METHOD_PROBE = """
+LOGGER_METHOD_PROBE = REBIND + """
 import json, logging, threading
-from tsql_translator import translate, tsql_expr
+from tsql_translator import translate, tsql_final
 logger = logging.getLogger("sqlglot")
 plain = type(logger)
 class Answers(plain):
@@ -142,13 +154,13 @@ class Answers(plain):
         return level == 7
 def answer(level):
     return level == 7
-original = tsql_expr.final_cast_check
+original = tsql_final.final_cast_check
 reached, release = threading.Barrier(2, timeout=60), threading.Barrier(2, timeout=60)
 def held(root, rc):
     reached.wait()  # the translation runs
     release.wait()
     return original(root, rc)
-tsql_expr.final_cast_check = held
+rebind(original, held, original.__module__)
 out = {}
 for kind in ("subclass", "instance attribute"):
     if kind == "subclass":
@@ -165,7 +177,7 @@ for kind in ("subclass", "instance attribute"):
     out[kind] = [during, logger.isEnabledFor(7), kept]
     logger.__class__ = plain
     vars(logger).pop("isEnabledFor", None)
-tsql_expr.final_cast_check = original
+rebind(held, original, original.__module__)
 print(json.dumps(out))
 """
 
@@ -177,13 +189,13 @@ def test_logger_method_of_the_caller_answers_other_threads():
     assert out == {"subclass": [[True, False], True, True], "instance attribute": [[True, False], True, True]}, out
 
 
-STABLE_METHOD_PROBE = """
-import json, logging, sys, threading
-from tsql_translator import translate, tsql_expr
+STABLE_METHOD_PROBE = REBIND + """
+import json, logging, threading
+from tsql_translator import translate, tsql_final
 logger = logging.getLogger("sqlglot")
 def answer(level):
     return level == 7
-original = tsql_expr.final_cast_check
+original = tsql_final.final_cast_check
 out = {}
 for kind in ("instance attribute", "class method"):
     if kind == "instance attribute":
@@ -220,7 +232,7 @@ for kind in ("instance attribute", "class method"):
             if not state["paused"]:
                 inside.wait()
                 resume.wait()
-        tsql_expr.final_cast_check = held
+        rebind(original, held, original.__module__)
         worker = threading.Thread(target=translate, args=("SELECT 1 AS a", "postgres"))
         worker.start()
         reached.wait()
@@ -231,7 +243,7 @@ for kind in ("instance attribute", "class method"):
         worker.join()
         resume.wait()
         other.join()
-        tsql_expr.final_cast_check = original
+        rebind(held, original, original.__module__)
         if not state["paused"]:
             break
         answers.append(state["answer"])
@@ -251,10 +263,10 @@ def test_logger_method_stays_callable_while_the_last_translation_ends():
     assert out == {"instance attribute": [True, True, True], "class method": [True, True, True]}, out
 
 
-WALKS_PROBE = """
+WALKS_PROBE = REBIND + """
 import json, logging
 from sqlglot import exp
-from tsql_translator import Refused, translate, tsql_expr
+from tsql_translator import Refused, translate, tsql_final
 host = {}
 for name in ("bfs", "dfs", "walk", "find_all"):
     def wrapper(self, *args, _original=exp.Expression.__dict__[name], **kwargs):
@@ -271,17 +283,17 @@ for target in ("oracle", "postgres"):
         translate("EXEC sp_who", target)
     except Refused as refusal:
         out[target + " refusal"] = [refusal.code] + replaced()
-    original = tsql_expr.final_cast_check
+    original = tsql_final.final_cast_check
     def broken(root, rc):
         raise KeyError("an internal error")
-    tsql_expr.final_cast_check = broken
+    rebind(original, broken, original.__module__)
     logging.disable(logging.CRITICAL)
     try:
         translate("SELECT 1 AS a", target)
     except Refused as refusal:
         out[target + " internal error"] = ["internal error" in refusal.message] + replaced()
     finally:
-        tsql_expr.final_cast_check = original
+        rebind(broken, original, original.__module__)
         logging.disable(logging.NOTSET)
 print(json.dumps(out))
 """

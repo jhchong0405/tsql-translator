@@ -1,36 +1,38 @@
 #!/usr/bin/env python3
-"""Generate the finish cases of the V01 and L06 decision tables.
+"""Generate the ``matrix_*`` cases of the corpus from the V01 and L06 decision tables.
 
-usage: python tools/tsql_matrix_cases.py [--write] [--list]
+Reads the two decision tables from the code (``V01_TABLE`` of tsql_variable_values.py and ``L06_TABLE`` of
+tsql_literals.py) and makes one or more cases per table row, with edge values on the test fixture (half rounding,
+negative, overflow, NULL, blank, a time part, midnight, .997 and .999999 fractions). Each case expects, per target,
+what its row says: equal rows with SQL Server 2022 (an action) or the refusal R25 (a refusal cell).
 
-Reads the two decision tables from the code (``tsql.V01_TABLE`` and ``tsql_literals.L06_TABLE``) and makes one or
-more finish cases per table row, with edge values on the probe fixture (half rounding, negative, overflow, NULL,
-blank, a time part, midnight, .997 and .999999 fractions). Each case expects, per target, what its row says: equal
-rows with SQL Server 2022 (an action), the refusal R25 (a refusal cell), or SKIP with the T02 reason. ``--write`` puts
-the cases into ``tools/tsql_finish_cases.json`` (ids ``matrix_*``; a case keeps its recorded ``mssql_result`` when its
-T-SQL did not change). Then ``check_tsql_engines.py --only <ids> --record-reference tools/tsql_finish_cases.json``
-records the SQL Server results and ``tools/tsql_corpus_from_probe.py`` makes the corpus cases. Run it with a Python that
-has sqlglot 30.23.0. The fixture is synthetic: no real data.
+The matrix adds two dimensions, with the expectation of every case computed from the same tables: chains of two and
+three variables (a value that uses an earlier variable through a copy, a subquery, a CASE, the range guard and the bit
+CASE: each link is a V01 cell, and a chain is refused when one of its cells is), and typed constants on the other side
+of L06 (int, money, decimal, bit, date and float variables that hold a value or NULL, number literals and a typed NULL:
+the cell of their type). A KNOWN case of the empty_vs_null difference pins its rows to the SQL Server rows with '' as
+NULL. The reported inputs (tools/tsql_reported_inputs.py) and the scripts of the fuzzer
+(tools/tsql_v01_fuzz_cases.json, with their SQL Server results) are cases of this tool too.
 
-The matrix adds two dimensions, with the expectation of every case computed from the same tables:
-chains of two and three variables (a value that uses an earlier variable through a copy, a subquery, a CASE, the
-range guard and the bit CASE: each link is a V01 cell, and a chain is refused when one of its cells is), and typed
-constants on the other side of L06 (int, money, decimal, bit, date and float variables that hold a value or NULL,
-number literals and a typed NULL: the cell of their type). A KNOWN case of the empty_vs_null difference pins its rows
-to the SQL Server rows with '' as NULL (``--write`` computes them from the recorded reference).
+A case keeps the SQL Server result of its corpus file while its T-SQL and its check query do not change. The fixture is
+synthetic: no real data.
 """
-import argparse
 import json
 import re
 import sys
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(TOOL_DIR))
-FINISH = TOOL_DIR / "tools" / "tsql_finish_cases.json"
-T02_SKIP = "T02 (P4): PostgreSQL compares trailing blanks; the L06 text cell keeps the comparison"
+sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+import corpus_cases
+import tsql_reported_inputs
+
+from tsql_translator.tsql_base import build_type, text_length
+from tsql_translator.tsql_literals import L06_SHAPES, L06_TABLE
+from tsql_translator.tsql_variable_values import INT_TEXT_WIDTH, V01_FAMILIES, V01_TABLE, _v01_class
+
 ROW = "FROM orders WHERE order_id = 1001"
-MATRIX_PREFIXES = ("matrix_",)
 
 # -- V01 -----------------------------------------------------------------------------------------------------------
 
@@ -81,7 +83,7 @@ SOURCES_FOR_DECLARED = {("tinyint", "int"): ["7", "0", "255"], ("tinyint", "deci
                         ("tinyint", "float"): ["2.5E0", "1.5E1"], ("tinyint", "text"): ["'12'", "''"],
                         ("tinyint", "money"): ["2.5", "2.45"]}
 # cells whose generated value is refused while the cell is an action (none since The date
-# texts that the core could not read are typed by tsql_dates.parse_literal)
+# texts that the core could not read are typed by tsql_date_text.parse_literal)
 EXPECT_REFUSED = set()
 # a text value for the date classes (refused) and an integer source short enough for varchar(3) do not exist: the
 # int_text cell refuses varchar(3) (11 digits); char(6) refuses too; varchar(max) runs
@@ -121,10 +123,9 @@ REFUSED_EDGES = [
 ]
 
 
-def v01_cases(tsql):
+def v01_cases():
     out = []
-    table = tsql.V01_TABLE
-    for cls, row in table.items():
+    for cls, row in V01_TABLE.items():
         if cls == "money":
             declared_list = ["money", "smallmoney"]
         else:
@@ -156,7 +157,7 @@ def v01_cases(tsql):
                                                                                       "'2024-02-29 10:00'")):
         case = _v01_case("unsupported", "literal", "any", ("R25", "unsupported"), declared, [source])
         out.append(case)
-    # money literals ($2.5): money -> integer rounds (NEW-5); money -> decimal(5,1) rounds half away from zero
+    # money literals ($2.5): money -> integer rounds; money -> decimal(5,1) rounds half away from zero
     out.append(_v01_case("int", "literal", "money", "fold_int_round", "int", ["$2.5", "-$15.5", "$2.45"],
                          suffix="dollar"))
     out.append(_v01_case("decimal", "literal", "money", "fold_decimal", "decimal(5,1)", ["$2.25", "-$2.35"],
@@ -190,7 +191,7 @@ def _v01_case(cls, kind, family, cell, declared, sources, suffix=None):
     tsql_text = "%s%s SELECT %s %s" % (prefix, " ".join(decls), ", ".join("@%s AS %s" % (n, n) for n in names), ROW)
     refused = isinstance(cell, tuple)
     # Oracle has no TIME type: a time variable is refused there, except a time text, which L01 of P3 writes as the
-    # time text that SQL Server stores (tsql_dates.parse_literal, V01 fold_time)
+    # time text that SQL Server stores (tsql_date_text.parse_literal, V01 fold_time)
     time_oracle = cls == "time" and not (kind == "literal" and family == "text")
     expect = {}
     for target in ("oracle", "postgres"):
@@ -439,25 +440,25 @@ CHAIN_NAMED = [
 ]
 
 
-def _family_of(tsql, declared):
-    return tsql.V01_FAMILIES.get(tsql.build_type(declared).this, "other")
+def _family_of(declared):
+    return V01_FAMILIES.get(build_type(declared).this, "other")
 
 
-def _cell_of(tsql, declared, family):
+def _cell_of(declared, family):
     """The V01 cell for a value of ``family`` into ``declared`` (None: not a row), and whether it is refused."""
-    cls = tsql._v01_class(tsql.build_type(declared))
-    cell = tsql.V01_TABLE.get(cls, {}).get(("value", family)) if cls else None
+    cls = _v01_class(build_type(declared))
+    cell = V01_TABLE.get(cls, {}).get(("value", family)) if cls else None
     return cell, cell is None or isinstance(cell, tuple)
 
 
-def _int_text_refused(tsql, declared, source_declared):
+def _int_text_refused(declared, source_declared):
     """The int_text cell refuses a text variable shorter than the digits of the integer source type."""
-    dtype = tsql.build_type(declared)
-    if tsql._v01_class(dtype) not in ("varchar", "char"):
+    dtype = build_type(declared)
+    if _v01_class(dtype) not in ("varchar", "char"):
         return False
-    length = tsql.text_length(dtype)
-    source = tsql.build_type(source_declared).this if source_declared else None
-    return isinstance(length, int) and length < tsql.INT_DIGITS.get(source, 20)
+    length = text_length(dtype)
+    source = build_type(source_declared).this if source_declared else None
+    return isinstance(length, int) and length < INT_TEXT_WIDTH.get(source, 20)
 
 
 def _chain_case(name, why, decls, select, refused, oracle_time=False):
@@ -471,10 +472,10 @@ def _slug(text):
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-def v01_chain_cases(tsql):
+def v01_chain_cases():
     out = []
     # two variables, a copy: every "value" cell of a family that a variable can hold, with a variable as the source
-    for cls, row in tsql.V01_TABLE.items():
+    for cls, row in V01_TABLE.items():
         declared_list = ["money", "smallmoney"] if cls == "money" else DECLARED[cls]
         for (kind, family), cell in sorted(row.items()):
             if kind != "value" or family not in CHAIN_START:
@@ -482,7 +483,7 @@ def v01_chain_cases(tsql):
             refused = isinstance(cell, tuple)
             start = CHAIN_START[family]
             for declared in DECLARED_FOR.get((cls, kind, family), declared_list)[:1 if refused else None]:
-                no = refused or (cell == "int_text" and _int_text_refused(tsql, declared, start))
+                no = refused or (cell == "int_text" and _int_text_refused(declared, start))
                 decls, names = [], []
                 for i, source in enumerate(VALUE[family]):
                     decls.append("DECLARE @a%d %s = %s; DECLARE @v%d %s = @a%d;" % (i + 1, start, source, i + 1,
@@ -497,8 +498,8 @@ def v01_chain_cases(tsql):
         for family, template in sorted(templates.items()):
             start = CHAIN_START[family]
             for declared in LINK_DECLARED:
-                cell, refused = _cell_of(tsql, declared, link_family)
-                refused = refused or (cell == "int_text" and _int_text_refused(tsql, declared, "int"))
+                cell, refused = _cell_of(declared, link_family)
+                refused = refused or (cell == "int_text" and _int_text_refused(declared, "int"))
                 decls, names = [], []
                 for i, source in enumerate(VALUE[family]):
                     decls.append("DECLARE @a%d %s = %s; DECLARE @v%d %s = %s;" % (
@@ -518,20 +519,20 @@ def v01_chain_cases(tsql):
             firsts.append(("case", "tinyint"))
         for link1, mid in firsts:
             if link1 == "copy":
-                cell1, no1 = _cell_of(tsql, mid, family)
-                no1 = no1 or (cell1 == "int_text" and _int_text_refused(tsql, mid, start))
+                cell1, no1 = _cell_of(mid, family)
+                no1 = no1 or (cell1 == "int_text" and _int_text_refused(mid, start))
             else:
-                cell1, no1 = _cell_of(tsql, mid, "int")
-            mid_family = _family_of(tsql, mid)
+                cell1, no1 = _cell_of(mid, "int")
+            mid_family = _family_of(mid)
             seconds = [("copy", last) for last in CHAIN_LAST]
             if mid_family in CHAIN_LINKS["subquery"][1]:
                 seconds.append(("subquery", "smallint"))
             for link2, last in seconds:
                 if link2 == "copy":
-                    cell2, no2 = _cell_of(tsql, last, mid_family)
-                    no2 = no2 or (cell2 == "int_text" and _int_text_refused(tsql, last, mid))
+                    cell2, no2 = _cell_of(last, mid_family)
+                    no2 = no2 or (cell2 == "int_text" and _int_text_refused(last, mid))
                 else:
-                    cell2, no2 = _cell_of(tsql, last, "int")
+                    cell2, no2 = _cell_of(last, "int")
                 decls, names = [], []
                 for i, source in enumerate(VALUE[family][:2]):
                     a, b, c = "@a%d" % (i + 1), "@b%d" % (i + 1), "@c%d" % (i + 1)
@@ -575,15 +576,13 @@ def _named_case(prefix, name, text, given, why, schema_skip=None, category="quer
 
 def reported_input_cases():
     """Every reported input (tools/tsql_reported_inputs.py)."""
-    sys.path.insert(0, str(TOOL_DIR / "tools"))
-    import tsql_reported_inputs as vin
     out = []
     for group, how in (("fixture", "as reported"), ("adapted", "adapted to the fixture tables")):
-        for entry in vin.FIXTURE_INPUTS if group == "fixture" else vin.ADAPTED_INPUTS:
+        for entry in tsql_reported_inputs.FIXTURE_INPUTS if group == "fixture" else tsql_reported_inputs.ADAPTED_INPUTS:
             name, text = entry[:2]
-            given = entry[2] if len(entry) > 2 else vin.FIXTURE_EXPECT.get(name) if group == "fixture" else None
+            given = entry[2] if len(entry) > 2 else tsql_reported_inputs.FIXTURE_EXPECT.get(name) if group == "fixture" else None
             out.append(_named_case("matrix_vin_", name, text, given, "reported input (%s, %s)" % (how, name)))
-    for name, text, *rest in vin.SCHEMAS_INPUTS:
+    for name, text, *rest in tsql_reported_inputs.SCHEMAS_INPUTS:
         given = dict(rest[0]) if rest else {}
         given.setdefault("options", {"charset": "WE8MSWIN1252"})
         out.append(_named_case("matrix_vin_", name, text, given, "reported input (L04 over a link)",
@@ -630,11 +629,7 @@ AGG_SOURCES = {
 }
 AGG_DECLARED = ["tinyint", "smallint", "int", "bigint", "decimal(10,2)", "money", "smallmoney", "bit", "float",
                 "varchar(20)"]
-# an AVG of an integer value into a decimal, money or float variable has the fraction of a plain AVG
-AGG_P2 = {"decimal", "money", "float"}
-P2_LEN = "P2: LEN is LENGTH(CAST(x AS CLOB)) on Oracle, which MAX and AVG cannot read (ORA-00932; the X rules of P2)"
-P3_DATEDIFF = "P3: DATEDIFF on Oracle needs the D rules of rule group P3"
-# G1 forms: an expression around AVG(int) (the TRUNC belongs to the AVG, not to the expression), SET and SELECT @v =
+# an expression around AVG(int) (the TRUNC belongs to the AVG, not to the expression), SET and SELECT @v =
 AVG_FORMS = [
     ("plus_crossing_zero", "DECLARE @i int = (SELECT AVG(2 - qty) + 1 FROM order_lines WHERE order_id = 1007); SELECT "
                            "@i AS i FROM orders WHERE order_id = 1001"),
@@ -658,27 +653,25 @@ AVG_FORMS = [
     ("tinyint_over", "DECLARE @t tinyint = (SELECT AVG(qty * 10) FROM order_lines WHERE order_id = 1004); SELECT @t "
                      "AS t FROM orders WHERE order_id = 1001"),
     ("len_into_int", "DECLARE @i int = (SELECT AVG(LEN(sku)) FROM products); SELECT @i AS i FROM orders WHERE "
-                     "order_id = 1001", {"oracle": {"skip": P2_LEN}}),
+                     "order_id = 1001"),
     ("copy_chain", "DECLARE @a int = (SELECT AVG(qty) FROM order_lines WHERE order_id = 1012); DECLARE @b int = @a * "
                    "2; SELECT @a AS a, @b AS b FROM orders WHERE order_id = 1001"),
 ]
 
 
-def v01_aggregate_cases(tsql):
+def v01_aggregate_cases():
     out = []
     for (agg, family), sources in AGG_SOURCES.items():
         for declared in AGG_DECLARED:
             usable = [text for text, nonneg in sources if nonneg or declared != "tinyint"]
-            cell, refused = _cell_of(tsql, declared, family)
-            refused = refused or (cell == "int_text" and _int_text_refused(tsql, declared, "int"))
-            cls = tsql._v01_class(tsql.build_type(declared))
+            cell, refused = _cell_of(declared, family)
+            refused = refused or (cell == "int_text" and _int_text_refused(declared, "int"))
+            cls = _v01_class(build_type(declared))
             usable = usable[:1] if refused else usable
             decls = " ".join("DECLARE @v%d %s = %s;" % (i + 1, declared, text) for i, text in enumerate(usable))
             select = ", ".join("@v%d AS v%d" % (i + 1, i + 1) for i in range(len(usable)))
             if refused:
                 expect = {t: {"refuse": "R25"} for t in ("oracle", "postgres")}
-            elif agg == "avg" and family == "int" and cls in AGG_P2 | {"money"}:
-                expect = {t: {"skip": AGG_SKIP} for t in ("oracle", "postgres")}
             else:
                 expect = {t: {} for t in ("oracle", "postgres")}
             out.append({"category": "query", "id": "matrix_v01_agg_%s_%s_%s" % (agg, family, _slug(declared)),
@@ -694,10 +687,7 @@ def v01_aggregate_cases(tsql):
     return out
 
 
-AGG_SKIP = ("P2: AVG of an integer value is an integer on SQL Server (it truncates); a decimal, money or float "
-            "variable gets the value of a plain AVG, which keeps the fraction until the X rules of rule group P2")
 R25 = {"oracle": {"refuse": "R25"}, "postgres": {"refuse": "R25"}}
-SKIP_P2 = {"oracle": {"skip": AGG_SKIP}, "postgres": {"skip": AGG_SKIP}}
 
 # a variable in every clause of a SELECT assignment (and a variable of each source kind)
 SELECT_ASSIGN = [
@@ -837,7 +827,7 @@ EXTRA_CASES = [
                                 "@d AS d FROM orders WHERE order_id = 1001", R25),
     # LEN, DATEDIFF, CHARINDEX and POWER have their SQL Server types
     ("g5_len_decimal", "DECLARE @d decimal(10,2) = (SELECT MAX(LEN(sku)) FROM products); SELECT @d AS d FROM orders "
-                       "WHERE order_id = 1001", {"oracle": {"skip": P2_LEN}}),
+                       "WHERE order_id = 1001"),
     ("g5_charindex_money", "DECLARE @m money = (SELECT CHARINDEX('-', sku) FROM products WHERE product_id = 5); SELECT "
                            "@m AS m FROM orders WHERE order_id = 1001"),
     ("g5_power_int_decimal", "DECLARE @d decimal(10,2) = (SELECT POWER(qty, 2) FROM order_lines WHERE order_id = 1006 "
@@ -847,10 +837,9 @@ EXTRA_CASES = [
     ("g5_power_float_refused", "DECLARE @d decimal(10,2) = (SELECT POWER(rating, 2) FROM products WHERE product_id = "
                                "6); SELECT @d AS d FROM orders WHERE order_id = 1001", R25),
     ("g5_datediff_decimal", "DECLARE @d decimal(10,2) = (SELECT DATEDIFF(day, order_date, due_date) FROM orders WHERE "
-                            "order_id = 1001); SELECT @d AS d FROM orders WHERE order_id = 1001",
-     {"oracle": {"skip": P3_DATEDIFF}}),
+                            "order_id = 1001); SELECT @d AS d FROM orders WHERE order_id = 1001"),
     ("g5_avg_len_decimal", "DECLARE @d decimal(10,2) = (SELECT AVG(LEN(sku)) FROM products); SELECT @d AS d FROM "
-                           "orders WHERE order_id = 1001", SKIP_P2),
+                           "orders WHERE order_id = 1001"),
     # a random row assigned to more than one variable
     ("g6_random_two_variables_newid", "DECLARE @a int, @b int; SELECT TOP 1 @a = product_id, @b = qty_on_hand FROM "
                                       "products WHERE qty_on_hand IS NOT NULL ORDER BY NEWID(); SELECT COUNT(*) AS n "
@@ -932,13 +921,7 @@ def extra_cases():
 # -- -------------------------------------------------------------------------------
 
 R06 = {"oracle": {"refuse": "R06"}, "postgres": {"refuse": "R06"}}
-P2_X20 = ("P2: POWER of a decimal first argument has the decimal type of its argument on SQL Server; its value keeps "
-          "the precision of the target until X20 of rule group P2")
-P2_CONVERT = "P2: CONVERT(type, x) on Oracle needs the X rules of rule group P2"
-P3_DATE = "P3: DATEPART, YEAR, MONTH and DAY on Oracle need the D rules of rule group P3"
-P2_LEFT = "P2: LEFT on Oracle is a function rule of rule group P2"
-T02_SKIP_TEXT = "T02 (P4): PostgreSQL compares the trailing blanks of a char(n) text"
-# H1 and the new matrix dimension: in a SELECT assignment the source reads no target, the same target, an earlier
+# in a SELECT assignment the source reads no target, the same target, an earlier
 # target or a later target, crossed with the rows of the statement (none of a unique filter, one of a unique filter,
 # TOP 1 over a unique order, an aggregate, many). SQL Server assigns row by row and left to right; over more than
 # one row a read of a target is undefined (Microsoft) and refused (R06); in one row an earlier target reads its new
@@ -992,44 +975,34 @@ def v01_sela_dimension_cases():
 # each number class (SQL Server value in the comment)
 SOURCE_POSITIONS = [
     ("window_avg", "(SELECT TOP 1 AVG(qty) OVER (PARTITION BY order_id) FROM order_lines WHERE order_id = 1007 ORDER BY "
-                   "line_no)", "avg"),  # 2
+                   "line_no)"),  # 2
     ("window_sum_div", "(SELECT TOP 1 SUM(qty) OVER (PARTITION BY order_id) / 2 FROM order_lines WHERE order_id = 1007 "
-                       "ORDER BY line_no)", "int"),  # 2
-    ("window_avg_all", "(SELECT TOP 1 AVG(qty) OVER () FROM order_lines WHERE order_id = 1012 ORDER BY line_no)",
-     "avg"),  # 6
-    ("distinct_avg", "(SELECT AVG(DISTINCT qty) * 2 FROM order_lines WHERE order_id = 1007)", "avg"),  # 4
-    ("distinct_sum", "(SELECT SUM(DISTINCT qty) FROM order_lines WHERE order_id = 1003)", "int"),  # 1
-    ("cast_avg", "(SELECT AVG(CAST(qty AS int)) FROM order_lines WHERE order_id = 1007)", "avg"),  # 2
-    ("convert_avg", "(SELECT AVG(CONVERT(int, qty)) FROM order_lines WHERE order_id = 1007)", "avg_convert"),  # 2
-    ("datepart_avg", "(SELECT AVG(DATEPART(day, order_date)) FROM orders WHERE order_id < 1004)", "avg_date"),  # 20
-    ("month_avg", "(SELECT AVG(MONTH(due_date)) * 2 FROM orders WHERE order_id IN (1001, 1002))", "avg_date"),  # 4
-    ("ascii_avg", "(SELECT AVG(ASCII(sku)) FROM products WHERE product_id IN (5, 6, 8))", "avg"),  # 80
-    ("pow_half", "(SELECT POWER(qty, 0.5) FROM order_lines WHERE order_id = 1006 AND line_no = 1)", "int"),  # 2
-    ("pow_minus", "(SELECT POWER(qty, -1) FROM order_lines WHERE order_id = 1006 AND line_no = 1)", "int"),  # 0
-    ("pow_literal", "POWER(10, -2)", "int"),  # 0
-    ("pow_decimal", "(SELECT POWER(unit_price, 0.5) FROM order_lines WHERE order_id = 1007 AND line_no = 1)",
-     "pow_decimal"),  # 1.5811
+                       "ORDER BY line_no)"),  # 2
+    ("window_avg_all", "(SELECT TOP 1 AVG(qty) OVER () FROM order_lines WHERE order_id = 1012 ORDER BY line_no)"),  # 6
+    ("distinct_avg", "(SELECT AVG(DISTINCT qty) * 2 FROM order_lines WHERE order_id = 1007)"),  # 4
+    ("distinct_sum", "(SELECT SUM(DISTINCT qty) FROM order_lines WHERE order_id = 1003)"),  # 1
+    ("cast_avg", "(SELECT AVG(CAST(qty AS int)) FROM order_lines WHERE order_id = 1007)"),  # 2
+    ("convert_avg", "(SELECT AVG(CONVERT(int, qty)) FROM order_lines WHERE order_id = 1007)"),  # 2
+    ("datepart_avg", "(SELECT AVG(DATEPART(day, order_date)) FROM orders WHERE order_id < 1004)"),  # 20
+    ("month_avg", "(SELECT AVG(MONTH(due_date)) * 2 FROM orders WHERE order_id IN (1001, 1002))"),  # 4
+    ("ascii_avg", "(SELECT AVG(ASCII(sku)) FROM products WHERE product_id IN (5, 6, 8))"),  # 80
+    ("pow_half", "(SELECT POWER(qty, 0.5) FROM order_lines WHERE order_id = 1006 AND line_no = 1)"),  # 2
+    ("pow_minus", "(SELECT POWER(qty, -1) FROM order_lines WHERE order_id = 1006 AND line_no = 1)"),  # 0
+    ("pow_literal", "POWER(10, -2)"),  # 0
+    ("pow_decimal", "(SELECT POWER(unit_price, 0.5) FROM order_lines WHERE order_id = 1007 AND line_no = 1)"),  # 1.5811
 ]
 POSITION_DECLARED = ["tinyint", "smallint", "int", "bigint", "bit", "varchar(20)", "decimal(10,2)", "money", "float"]
 
 
 def v01_source_position_cases():
     out = []
-    for name, source, kind in SOURCE_POSITIONS:
+    for name, source in SOURCE_POSITIONS:
         for declared in POSITION_DECLARED:
             cls = "int" if declared in ("tinyint", "smallint", "int", "bigint") else declared.split("(")[0]
             use = ", @v / 2 AS h" if cls in ("int", "bit") else ""
             expect = {t: {} for t in ("oracle", "postgres")}
-            if kind.startswith("avg") and cls in ("decimal", "money", "float"):
-                expect = {t: {"skip": AGG_SKIP} for t in ("oracle", "postgres")}
-            elif kind == "pow_decimal" and cls in ("decimal", "money", "float"):
-                expect = {t: {"skip": P2_X20} for t in ("oracle", "postgres")}
-            elif kind == "pow_decimal" and cls == "varchar":
+            if name == "pow_decimal" and cls == "varchar":
                 expect = R25  # a decimal value into varchar: SQL Server writes it in its own format (V01 style)
-            elif kind == "avg_convert":
-                expect["oracle"] = {"skip": P2_CONVERT}
-            elif kind == "avg_date":
-                expect["oracle"] = {"skip": P3_DATE}
             out.append({"category": "query", "id": "matrix_v01_src_%s_%s" % (name, _slug(declared)), "rules": ["V01"],
                         "why": "a value from %s into %s" % (name.replace("_", " "), declared),
                         "tsql": "DECLARE @v %s = %s; SELECT @v AS v%s %s" % (declared, source, use, ROW),
@@ -1071,12 +1044,11 @@ H_INPUTS = [
     ("div_bigint_from_int", "DECLARE @b bigint = (SELECT MAX(qty) FROM order_lines WHERE order_id = 1010); SELECT @b "
                             "* 2 AS h FROM orders WHERE order_id = 1001"),
     ("left_avg_int_var", "DECLARE @c int = (SELECT AVG(qty) FROM order_lines WHERE order_id = 1007); SELECT LEFT(sku, "
-                         "@c) AS x FROM products WHERE product_id = 5", {"oracle": {"skip": P2_LEFT}}),
+                         "@c) AS x FROM products WHERE product_id = 5"),
     ("substring_avg_int_var", "DECLARE @c int = (SELECT AVG(qty) FROM order_lines WHERE order_id = 1007); SELECT "
                               "SUBSTRING(sku, 1, @c) AS x FROM products WHERE product_id = 5"),
     ("left_tinyint_var", "DECLARE @c tinyint = (SELECT MAX(qty) FROM order_lines WHERE order_id = 1007); SELECT "
-                         "LEFT(sku, @c) AS x FROM products WHERE product_id = 5", {"oracle": {"skip": P2_LEFT}}),
-    # H1
+                         "LEFT(sku, @c) AS x FROM products WHERE product_id = 5"),
     ("acc_int_ordered", "DECLARE @s int = 0; SELECT @s = @s + qty_on_hand FROM products WHERE qty_on_hand IS NOT NULL "
                         "ORDER BY product_id; SELECT @s AS s FROM orders WHERE order_id = 1001", R06),
     ("acc_money_ordered", "DECLARE @m money = 0; SELECT @m = @m + total_amount FROM orders WHERE total_amount IS NOT "
@@ -1132,7 +1104,7 @@ H_INPUTS = [
     # TRY_CONVERT and CONVERT to float or real of a blank text read it as CAST does (0 on SQL Server)
     ("try_cast_blank_float", "SELECT TRY_CONVERT(float, ' ') AS a, TRY_CAST(' ' AS float) AS b, TRY_CONVERT(real, '') AS "
                              "c, CONVERT(float, '  ') AS d FROM orders WHERE order_id = 1001"),
-    # H10: a variable from a query in GROUP BY: Oracle has no subquery there (ORA-22818)
+    # a variable from a query in GROUP BY: Oracle has no subquery there (ORA-22818)
     ("group_by_query_variable", "DECLARE @k tinyint = (SELECT MIN(qty) FROM order_lines WHERE order_id = 1007); SELECT "
                                 "MIN(order_id) AS o, COUNT(*) AS n FROM order_lines WHERE order_id < 1008 GROUP BY "
                                 "order_id + @k ORDER BY o", {"oracle": {"refuse": "R25"}}),
@@ -1146,7 +1118,7 @@ H_INPUTS = [
     # the type lane: a bigint, smallint and char(n) literal keep their declared type on PostgreSQL
     ("literal_types", "DECLARE @b bigint = 2000000000; DECLARE @s smallint = 300; DECLARE @c char(6) = 'ab'; SELECT "
                       "@b * 2 AS b2, @s AS s, @c AS c, CASE WHEN @c = 'ab' THEN 1 ELSE 0 END AS ceq FROM orders WHERE "
-                      "order_id = 1001", {"postgres": {"skip": T02_SKIP_TEXT}}),
+                      "order_id = 1001"),
 ]
 def h_input_cases():
     out = []
@@ -1190,9 +1162,13 @@ PG_EDGE_WHY = (" PostgreSQL translates it (the edge pass converts the text; the 
                "the engines).")
 
 
+def _folded_idiom(cls, shape, form):
+    return isinstance(form, tuple) and cls == "constant_idiom" and shape != "like"
+
+
 def _pg_edge(cls, shape, typed=False, variant=""):
     """True for a PostgreSQL cell of the L06 table that the edge pass settles before L06 reads it
-   : the '' of a bit column comparison becomes the bit FALSE, and the
+    : the '' of a bit column comparison becomes the bit FALSE, and the
     typed side of a LIKE its SQL Server text (a typed constant: a date, a float and a money value that is not NULL;
     an int, decimal or bit constant and a typed NULL keep the L06 refusal)."""
     if typed:
@@ -1200,9 +1176,9 @@ def _pg_edge(cls, shape, typed=False, variant=""):
     return (cls == "bit" and shape != "is_null") or (shape == "like" and cls in PG_EDGE_LIKE)
 
 
-def l06_cases(tsql_literals):
+def l06_cases():
     out = []
-    for (cls, shape), cells in sorted(tsql_literals.L06_TABLE.items()):
+    for (cls, shape), cells in sorted(L06_TABLE.items()):
         side, source = SIDE[cls]
         key = KEY[source]
         declare = "DECLARE @f varchar(10) = '%s'; " % ("" if cls != "constant_idiom" else "  ")
@@ -1241,10 +1217,10 @@ def l06_cases(tsql_literals):
                 if target == "postgres" and _pg_edge(cls, shape):
                     expect[target] = {}
                     edge = PG_EDGE_WHY if isinstance(form, tuple) else ""
+                elif _folded_idiom(cls, shape, form):
+                    expect[target] = {}
                 elif isinstance(form, tuple):
                     expect[target] = {"refuse": "R25"}
-                elif form == "pg_t02":
-                    expect[target] = {"skip": T02_SKIP}
                 elif form in ("value", "nvalue") and target == "oracle" and shape == "coalesce":
                     expect[target] = {"warnings": ["W01"], "known": "empty_vs_null"}
                 else:
@@ -1253,7 +1229,8 @@ def l06_cases(tsql_literals):
                 expect["postgres"] = {}
             out.append({"category": "query", "id": "matrix_l06_%s_%s_%s" % (cls, shape, context), "rules": ["L06"],
                         "why": "L06 table row (%s, %s): oracle %s, postgres %s; %s%s" % (
-                            cls, shape, _form(cells["oracle"]), _form(cells["postgres"]), context, edge),
+                            cls, shape, *("value" if _folded_idiom(cls, shape, cells[t]) else _form(cells[t])
+                                          for t in ("oracle", "postgres")), context, edge),
                         "tsql": text, "expect": expect})
     return out
 
@@ -1277,12 +1254,12 @@ TYPED_FROM = "FROM orders WHERE order_id <= 1004"
 TYPED_PARTNER = {"int": "order_id", "money": "total_amount", "date": "due_date"}
 
 
-def l06_typed_cases(tsql_literals):
+def l06_typed_cases():
     out = []
     for cls, variants in sorted(TYPED_SIDES.items()):
         for variant, declare, side in variants:
-            for shape in tsql_literals.L06_SHAPES:
-                cells = tsql_literals.L06_TABLE[(cls, shape)]
+            for shape in L06_SHAPES:
+                cells = L06_TABLE[(cls, shape)]
                 other = OTHER.get(cls, "'x'")
                 texts = {}
                 if shape in SHAPE:
@@ -1317,7 +1294,7 @@ def l06_typed_cases(tsql_literals):
                         form = cells[target]
                         if cls == "bit" and target == "postgres":
                             # A bit variable is an INTEGER on PostgreSQL: the int cell
-                            form = tsql_literals.L06_TABLE[("int", shape)][target]
+                            form = L06_TABLE[("int", shape)][target]
                         expect[target] = {"refuse": "R25"} if isinstance(form, tuple) else {}
                         if target == "postgres" and _pg_edge(cls, shape, typed=True, variant=variant):
                             edge = PG_EDGE_WHY if expect[target] else ""
@@ -1350,8 +1327,8 @@ R49 = {"oracle": {"refuse": "R49"}, "postgres": {"refuse": "R49"}}
 # the owned_* cases waited for owner rules of P2 to P4, and
 # each case now expects what the composed translator gives (a run, or R25 for TOP (NULL), a negative TOP and a
 # negative LEFT length)
-# a value that is an expression keeps its parentheses under a stronger operator; K2: a /
-# over a G1 TRUNC is an integer division; K3: ~ & | ^ with the SQL Server result; K4 to K12: more inputs
+# a value that is an expression keeps its parentheses under a stronger operator; a /
+# over the TRUNC of an AVG is an integer division; ~ & | ^ with the SQL Server result; more inputs
 K_INPUTS = [
     ("par_query_minus_mul", "DECLARE @b int = (SELECT MAX(qty) FROM order_lines WHERE order_id = 1007) - 1; SELECT @b * 2 "
                             "AS u" + ROW7),
@@ -1503,7 +1480,7 @@ K_INPUTS = [
                                     "order_id IN (1007, 1012)) SELECT @a = qty FROM x WHERE order_id = 1007 AND line_no "
                                     "= 1; SELECT @a AS a" + ROW7, R06),
     # fuzzer: TOP n reads the rows in the order of the P key (no sort: SQL Server converts only n rows) or
-    # sorts first (SQL Server converts every row: Msg 220 for product 12); the G1 guard of POWER in a last-row
+    # sorts first (SQL Server converts every row: Msg 220 for product 12); the range guard of POWER in a last-row
     # assignment; NULL - POWER on Oracle; money /= int (X02)
     ("top_sort_guard_refused", "DECLARE @a tinyint; SELECT TOP 1 @a = POWER(qty_on_hand, 2) FROM products WHERE "
                                "product_id BETWEEN 9 AND 13 ORDER BY parent_id, product_id; SELECT @a AS a" + ROW7, R25),
@@ -1524,8 +1501,7 @@ K_INPUTS = [
                                "BETWEEN 9 AND 13 ORDER BY product_id; SELECT @a AS a" + ROW7, R25),
     ("aggregate_power_guard", "DECLARE @a bigint; SELECT @a = MAX(POWER(qty_on_hand, 2)) FROM products WHERE "
                               "product_id BETWEEN 9 AND 13; SELECT @a AS a" + ROW7),
-    ("null_minus_power", "DECLARE @v int = NULL; SET @v -= POWER(2, 40); SELECT @v AS v" + ROW7,
-     {"oracle": {"refuse": "R25"}}),
+    ("null_minus_power", "DECLARE @v int = NULL; SET @v -= POWER(2, 40); SELECT @v AS v" + ROW7, R25),
     ("owned_compound_money_div", "DECLARE @v money = 5; SET @v /= 3; SELECT @v AS v" + ROW7),
     ("owned_money_int_div", "DECLARE @m money = 38.3333; SELECT @m / 2 AS u" + ROW7),
     ("owned_top_null_query", "DECLARE @a int; SELECT TOP (@a) order_id FROM orders ORDER BY order_id",
@@ -1554,12 +1530,13 @@ FUZZ_CASES = TOOL_DIR / "tools" / "tsql_v01_fuzz_cases.json"
 
 
 def fuzz_cases():
-    """The scripts of tools/tsql_v01_fuzz.py that gave a silent mismatch or invalid SQL before their fix, as
-    finish cases; the file holds their expectation at the head and their SQL Server reference."""
-    if not FUZZ_CASES.exists():
-        return []
-    doc = json.loads(FUZZ_CASES.read_text(encoding="utf-8"))
-    return [dict(case) for case in doc["cases"]]
+    """The scripts of tools/tsql_v01_fuzz.py that gave a silent mismatch or invalid SQL before their fix; the file
+    holds their expectation and their SQL Server result."""
+    out = []
+    for case in json.loads(FUZZ_CASES.read_text(encoding="utf-8"))["cases"]:
+        result = case.pop("mssql_result")
+        out.append(dict(case, mssql=corpus_cases.reference(dict(result, ok=result["error"] is None), None, False)))
+    return out
 
 
 # -- group core (ids matrix_c1_*, matrix_c2_*, matrix_f_*) ------------------------------------------------------
@@ -1604,10 +1581,6 @@ CORE_C1 = [
                                    "qty > 40) m_target)", CORE_CHECK),
     # DELETE t WHERE .. (no FROM keyword) with a subquery: the typing proxy of the write took the target from the
     # FROM of DELETE a FROM t a only, so the column types stayed unknown (R19 on a valid statement)
-    ("delete_no_from_in_subquery", "DELETE m_target WHERE id IN (SELECT x.id FROM m_source x WHERE x.qty > 40)",
-     CORE_CHECK),
-    ("delete_no_from_correlated", "DELETE m_target WHERE EXISTS (SELECT 1 FROM m_source s WHERE s.id = m_target.id AND "
-                                  "s.qty > 40)", CORE_CHECK),
     ("update_own_from_alias_named_as_table", "UPDATE m_target SET qty = 1 FROM m_source m_target WHERE m_target.id = "
                                              "3", CORE_CHECK),
     ("delete_own_join_alias_named_as_table", "DELETE m_target FROM m_source s JOIN m_source_dup m_target ON "
@@ -1616,6 +1589,12 @@ CORE_C1 = [
      CORE_CHECK),
     ("insert_select_inner_alias", "INSERT INTO m_target (id, val, qty) SELECT m_target.id + 10, m_target.val, "
                                   "m_target.qty FROM m_source m_target", CORE_CHECK),
+]
+CORE_C1_NO_FROM = [
+    ("delete_no_from_in_subquery", "DELETE m_target WHERE id IN (SELECT x.id FROM m_source x WHERE x.qty > 40)",
+     CORE_CHECK),
+    ("delete_no_from_correlated", "DELETE m_target WHERE EXISTS (SELECT 1 FROM m_source s WHERE s.id = m_target.id AND "
+                                  "s.qty > 40)", CORE_CHECK),
 ]
 CORE_R25 = {"oracle": {"refuse": "R25"}, "postgres": {"refuse": "R25"}}
 CORE_C2 = [
@@ -1708,14 +1687,11 @@ CORE_FORMS = [
 
 def core_cases():
     """The cases of the core group, with the expectation of the fixed head."""
-    out = []
-    for entry in CORE_C1:
-        name, text, check = entry[:3]
-        given = entry[3] if len(entry) > 3 else {}
-        out.append({"category": "dml", "id": "matrix_c1_" + name, "rules": ["P7"], "check": check,
-                    "why": "the write target binds only to its table or an alias of its own "
-                           "FROM (%s)" % name.replace("_audit_input", "").replace("_", " "), "tsql": text,
-                    "expect": {t: dict(given.get(t, {})) for t in ("oracle", "postgres")}})
+    def binding(name, text, check, given=None):
+        return {"category": "dml", "id": "matrix_c1_" + name, "rules": ["P7"], "check": check,
+                "why": "the write target binds only to its table or an alias of its own FROM (%s)"
+                       % name.replace("_audit_input", "").replace("_", " "), "tsql": text, "expect": given or {}}
+    out = [binding(*entry) for entry in CORE_C1]
     for entry in CORE_C2:
         name, text = entry[:2]
         given = entry[2] if len(entry) > 2 else {}
@@ -1731,68 +1707,19 @@ def core_cases():
         out.append({"category": "dml", "id": "matrix_c2_" + name, "rules": ["P3"], "check": check,
                     "why": "& ^ | at the level of binary + - in a write (%s)"
                            % name.replace("_", " "), "tsql": text, "expect": {"oracle": {}, "postgres": {}}})
-    return out
+    return out + [binding(*entry) for entry in CORE_C1_NO_FROM]
 
 
-def all_cases(tsql, tsql_literals):
-    """Every generated finish case of the matrix (rounds 3 to 6), in the order of tools/tsql_finish_cases.json."""
-    return v01_cases(tsql) + l06_cases(tsql_literals) + v01_chain_cases(tsql) + l06_typed_cases(tsql_literals) \
-        + v01_edge_cases() + l04_nchar_cases() + v01_random_cases() + reported_input_cases() \
-        + v01_aggregate_cases(tsql) + v01_select_assign_cases() + v01_chain_length_cases() + extra_cases() \
-        + v01_sela_dimension_cases() + v01_source_position_cases() + h_input_cases() + k_input_cases() \
-        + fuzz_cases() + core_cases()
-
-
-def _pin_empty_as_null(case):
-    """A KNOWN empty_vs_null case pins its rows: the SQL Server rows with '' as NULL (Oracle stores '' as NULL)."""
-    result = case.get("mssql_result")
-    for target in ("oracle", "postgres"):
-        expect = case["expect"][target]
-        if expect.get("known") == "empty_vs_null" and "known_rows" not in expect and result \
-                and result.get("rows") is not None:
-            expect["known_rows"] = [[None if v == "" else v for v in row] for row in result["rows"]]
+def all_cases():
+    return (v01_cases() + l06_cases() + v01_chain_cases() + l06_typed_cases() + v01_edge_cases() + l04_nchar_cases()
+            + v01_random_cases() + reported_input_cases() + v01_aggregate_cases() + v01_select_assign_cases()
+            + v01_chain_length_cases() + extra_cases() + v01_sela_dimension_cases() + v01_source_position_cases()
+            + h_input_cases() + k_input_cases() + fuzz_cases() + core_cases())
 
 
 def _form(form):
     return form if isinstance(form, str) else "refused " + form[1]
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--write", action="store_true")
-    parser.add_argument("--list", action="store_true")
-    args = parser.parse_args(argv)
-    from tsql_translator import tsql
-    from tsql_translator import tsql_literals
-    cases = all_cases(tsql, tsql_literals)
-    ids = [c["id"] for c in cases]
-    if len(ids) != len(set(ids)):
-        raise SystemExit("duplicate matrix ids: %s" % sorted({i for i in ids if ids.count(i) > 1}))
-    if args.list:
-        for case in cases:
-            print(case["id"], "|", case["tsql"])
-    if args.write:
-        doc = json.loads(FINISH.read_text(encoding="utf-8"))
-        old = {c["id"]: c for c in doc["cases"] if c["id"].startswith(MATRIX_PREFIXES)}
-        for case in cases:
-            before = old.get(case["id"])
-            # a fuzzer case brings its SQL Server reference from the fuzzer run
-            case["mssql_result"] = before.get("mssql_result") if before and before["tsql"] == case["tsql"] \
-                else case.get("mssql_result")
-            _pin_empty_as_null(case)
-        unpinned = [c["id"] for c in cases if any(c["expect"][t].get("known") and "known_rows" not in c["expect"][t]
-                                                  for t in ("oracle", "postgres"))]
-        if unpinned:
-            print("KNOWN cases without pinned rows (record the SQL Server reference, then --write again): %s"
-                  % ", ".join(unpinned))
-        doc["cases"] = [c for c in doc["cases"] if not c["id"].startswith(MATRIX_PREFIXES)] + cases
-        FINISH.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    print("matrix cases: %d (V01 %d, L06 %d, L04 %d; chains %d, typed constants %d)" % (
-        len(cases), sum(1 for i in ids if "_v01_" in i), sum(1 for i in ids if "_l06_" in i),
-        sum(1 for i in ids if "_l04_" in i),
-        sum(1 for i in ids if i.startswith("matrix_v01_chain_")), sum(1 for i in ids if i.startswith("matrix_l06_typed_"))))
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(corpus_cases.run(corpus_cases.OWNERS["matrix"], all_cases, __doc__))

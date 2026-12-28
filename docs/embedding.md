@@ -24,7 +24,7 @@ else:
 ```
 
 The names of `embed.__all__` and the fields below are the supported surface. The modules behind them (`tsql`,
-`tsql_base`, `tsql_schema`, ..) are internal and can change in any release.
+`tsql_base`, `tsql_schema`, ..) are internal: a release can rename them or move a name to another one.
 
 ## The names
 
@@ -39,11 +39,11 @@ The names of `embed.__all__` and the fields below are the supported surface. The
 | `status()` | `{"available", "problem", "sqlglot", "translator"}`: the version guard, read again at each call. |
 | `problem()` | None when the translator can run, else the reason: it names the sqlglot version found, or says that sqlglot does not load with the class and the text of the import error. |
 | `AVAILABLE` | True when the version guard passed at import. |
-| `Unavailable` | The exception of a call while the version guard fails. |
+| `Unavailable` | The exception of a call while the version guard fails (the same class as `tsql_translator.Unavailable`). |
 | `write_problem()` | None when the rules that a T-SQL Write needs are installed, else the reason: while it is set, refuse every T-SQL Write in the program (`translate` itself still translates a write). |
 | `enable_provenance()` | Turns the run-time provenance on for the process (below). |
 | `PROFILES` | `(None, "odoo")`: the values of `Options.profile`. |
-| `PACKAGE_VERSION` | The release, for example "0.2.0" (the same as `tsql_translator.__version__`). |
+| `PACKAGE_VERSION` | The release, for example "0.3.0" (the same as `tsql_translator.__version__`). |
 | `VERSION` | "1": the number in the translator text of 0.1.0 (`tsql 1; ..`), kept for programs that read it. |
 
 Importing `embed` never fails for a missing or other sqlglot version, or for a sqlglot whose import raises another
@@ -59,13 +59,13 @@ read `AVAILABLE` or `problem()` first.
 | `sql` | The one target statement, exactly the text to run (None for a refusal). |
 | `keyword` | The first word of `sql` (None for a refusal). |
 | `source_keyword` | The first word of the T-SQL statement after the forms around it are removed (`WITH` for a query with a CTE). |
-| `rules` | The ids of the rules that changed the statement, in order. |
-| `warnings` | A list of notes: `id` (W01 .. W30, [codes.md](codes.md)), `text`, `rule` (the rule that raised it, or None). |
+| `rules` | The ids of the rules that changed the statement, in order ([rules.md](rules.md)). |
+| `warnings` | A list of notes: `id` (W01 .. W32, [codes.md](codes.md)), `text`, `rule` (the id of the rule that raised it, [rules.md](rules.md), or None). |
 | `refusal` | None for a translation; else `id` (R01 .. R51), `message`, `line` and `col`. |
-| `returning` | An Oracle OUTPUT (rule M04): the out-bind columns `[{"name", "type"}]` of `RETURNING .. INTO :o1, ..`; else None. |
-| `schema_state` | "loaded", "partial" (a table is not in the schema), "missing" (no schema) or "failed". |
+| `returning` | An Oracle OUTPUT (rule M04): the out-bind columns `[{"name", "type"}]` of `RETURNING .. INTO :o1, ..` (the name of an expression without an alias is ""); else None. |
+| `schema_state` | "loaded", "partial" (a table is not in the schema, or a rule needs the type of a column without a SQL Server type), "missing" (no schema) or "failed". |
 | `schema_signature` | The first 12 hex digits of the signature of the schema, or None. |
-| `translator` | `tsql-translator 0.2.0; sqlglot 30.23.0; schema <12 hex>` (`schema -` without a schema). |
+| `translator` | `tsql-translator 0.3.0; sqlglot 30.23.0; schema <12 hex>` (`schema -` without a schema). |
 | `elapsed_ms` | The time of the translation in milliseconds. |
 
 `refusal.line` and `refusal.col` are 1-based, and `col` is the column of the **last** character of the token (the
@@ -109,13 +109,16 @@ def schema_for(database, document):
 
 ## The options
 
+`Options` and `Context` raise `ValueError` for a bad value, and the text names the field. The ids O01, L04, T03 .. of
+the table are rules ([rules.md](rules.md)).
+
 | Field | Default | What it does |
 |---|---|---|
-| `text_rules` | True | SQL Server text rules in Read (case-insensitive, trailing blanks ignored); always on in Write. False gives W02. |
-| `lang` | "en_US" | The language of the Odoo profile (O01, W13). |
-| `company` | 1 | The company of the Odoo profile (O02, W12). |
+| `text_rules` | True | True or False. SQL Server text rules in Read (case-insensitive, trailing blanks ignored); always on in Write. False gives W02. |
+| `lang` | "en_US" | The language of the Odoo profile (O01, W13): letters, digits and `_@.-`. |
+| `company` | 1 | The company of the Odoo profile (O02, W12): an int above 0, never a text. |
 | `nchar_keep` | False | Oracle: keep `N'..'` also for a text that fits the character set (L04). |
-| `icu_collations` | `("en-US-x-icu", "und-x-icu")` | PostgreSQL: the ICU collations of the target database (`()` when it has none or they are not known; T03, T04). |
+| `icu_collations` | `("en-US-x-icu", "und-x-icu")` | PostgreSQL: a list or tuple of the ICU collations of the target database (`()` when it has none or they are not known; T03, T04). |
 | `charset` | None | Oracle: the `NLS_CHARACTERSET` of the database ("unknown" when it cannot be read; L04, W28). |
 | `profile` | None | None or "odoo" (`PROFILES`): the Odoo rules ([odoo.md](odoo.md)). |
 | `session_utc` | False | PostgreSQL: the program runs the statement in a session whose time zone is UTC (below). |
@@ -155,6 +158,6 @@ the translator, before the first translation.
 ## Versions
 
 `PACKAGE_VERSION` is the release of the package. `result.translator` and `status()["translator"]` name it with the
-sqlglot version: `tsql-translator 0.2.0; sqlglot 30.23.0`. Release 0.1.0 wrote `tsql 1; sqlglot 30.23.0`;
+sqlglot version: `tsql-translator 0.3.0; sqlglot 30.23.0`. Release 0.1.0 wrote `tsql 1; sqlglot 30.23.0`;
 `VERSION` still holds that "1". The same text, target, mode, options, schema signature, package version and sqlglot
 version give the same `sql`.

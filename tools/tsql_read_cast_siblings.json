@@ -1,5 +1,5 @@
 {
- "about": "Sibling pairs of the read-CAST matrix (tools/tsql_read_cast_matrix.py --census): [source key, target key, syntax class, corpus translations, other translations (matrix cells, write-matrix cells, Part B)]. Each exact CAST or TRY_CAST pair that an allowing entry of tsql_convert_allow.py certifies through the family lookup, that names a type with parameters or a type of such a family without them, and that no cell of the read-CAST measurement before it measured as its own pair, with the inner pair of a typed-text value.",
+ "about": "Sibling pairs of the read-CAST matrix (tools/tsql_read_cast_matrix.py, sibling_cells): [source key, target key, syntax class, corpus translations, other translations (matrix cells, write-matrix cells, Part B)]. Each exact CAST or TRY_CAST pair that an allowing entry of tsql_convert_allow.py certifies through the family lookup, that names a type with parameters or a type of such a family without them, and that no cell of the read-CAST measurement before it measured as its own pair, with the inner pair of a typed-text value.",
  "pairs": [
   [
    "bigint",

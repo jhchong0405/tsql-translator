@@ -4,7 +4,7 @@ usage: python check_tsql_engines.py [--category C]... [--only ID[,ID]] [--rule P
                                     [--mutate-expected CASE]... [--accept-golden] [--out FILE] [--env-dir DIR]
                                     [--db-prefix NAME] [--keep-dbs] [--reuse-dbs] [--build-shared-fixture] [--quiet]
                                     [--private-fixture [--write-fixture-digest]] [--accept-reference]
-                                    [--gate] [--record-reference FILE] [--no-type-lane]
+                                    [--gate] [--no-type-lane] [--error-numbers]
 
 Run it with a Python that has pymssql, psycopg, oracledb, sqlglot 30.23.0 and this package
 (``pip install -e ".[engines]"``); ``run_engines.sh`` starts the engines and runs it.
@@ -21,34 +21,41 @@ Databases:
   ``probe_fixture``); ``--write-fixture-digest`` then writes the digest file from it (after a change of
   ``tsql_fixture/fixture.py``).
 * The category databases of the corpus (``probe_select``, ``probe_funcs``, ``probe_dates``, ``probe_dml``,
-  ``probe_query``) are built as private databases ``<db-prefix>_<category>`` (default prefix ``tsqlt``; mkdb:
-  the fixture plus ``tsql_fixture/extras/<category>.<engine>.sql``), and dropped at the end (``--keep-dbs`` keeps
+  ``probe_query``) are built as private databases ``<db-prefix>_<category>`` (default prefix ``tsqlt``) with
+  the fixture and ``tsql_fixture/extras/<category>.<engine>.sql``, and dropped at the end (``--keep-dbs`` keeps
   them; ``--reuse-dbs`` uses them as they are, without a new build). A database name in the T-SQL text and in the
-  catalogue documents is changed to the private name; the golden check and ``--accept-golden`` skip those cases.
+  catalogue documents is changed to the private name, and the engines run that translation. The digest, the golden
+  text and the ``translation`` of ``--out`` are those of the translation with the names of the corpus.
   ``--db-prefix probe`` uses the corpus names themselves (no name change): it drops and builds the probe databases.
-* The schemas cases use the databases of the schemas probe as they are (SQL Server ``probe_schemas`` and the
-  ENTxx2/GIGOS databases, Oracle ``PROBE_SCHEMAS`` with the owner users, links and synonyms, PostgreSQL
-  ``probe_pg``); when they are missing (for example on fresh containers) the schemas cases are SKIP.
+* The schemas cases use databases that exist already: ``probe_schemas`` and the other databases that the cases name
+  on SQL Server, ``PROBE_SCHEMAS`` on Oracle (with the owners, links and synonyms of
+  ``tsql_corpus/schema_oracle_subset.json``) and ``probe_pg`` on PostgreSQL (``schema_pg_subset.json``). This
+  repository has no tool that builds them; when they are missing (for example on fresh containers) the schemas cases
+  are SKIP.
 
 For each case: SQL Server runs the T-SQL (and the check query of a write) in a rolled-back transaction and the result
 is compared with ``expect.mssql``; ``tsql.translate()``
 translates it with the schema that ``tsql_schema`` builds from the catalogue document of the case (the code path of
-the server); the refusal, the warnings and the golden text must match the case (as check_tsql.py Part A); then
+the server); the refusal, the warnings and the digest of the translation must match the case (as check_tsql.py); then
 Oracle and PostgreSQL run the translation in a rolled-back transaction (a
 write: the statement, then the translated check query); the rows are compared with the SQL Server rows (ordered when
 the T-SQL has a top-level ORDER BY), a write compares the affected count and the check rows, and an explicit alias of
 the T-SQL must be the column name (N02).
 An Oracle translation with ``Translation.returning`` (M04 OUTPUT) runs with the out binds of a caller
-(``oracle_binds.oracle_out_binds``; the returned values are its rows). A DDL case checks its result with the native
-check of the probe (``proof_check``) when the corpus has one, because its T-SQL check reads the SQL Server catalogue.
+(``oracle_binds.oracle_out_binds``; the returned values are its rows). A DDL case checks its result with its native
+check (``proof_check``) when the corpus has one, because its T-SQL check reads the SQL Server catalogue.
 Identity and sequence values are not rolled back on any engine: before a case that names an identity table or a
-sequence of its database, the counters go back to their start (``tsql_engine.reset_counters``), as the probe ran
-those cases on fresh objects.
+sequence of its database, the counters go back to their start (``tsql_engine.reset_counters``): the recorded
+results come from fresh objects.
 
 Type lane (``--no-type-lane`` turns it off): a V01 case whose rows are equal and whose last SELECT reads bare
 variables also gets the type of each such column on the target (PostgreSQL pg_typeof and the scale of a numeric,
 Oracle the DUMP type code) compared with the declared type of the variable (TYPE_LANE_PG, TYPE_LANE_ORACLE); a
 difference is a FAIL "type lane: ..." even when the value matches.
+
+Error numbers (``--error-numbers``; off by default): a case that expects a SQL Server error is a FAIL when the run
+raises another Msg number, or an error without one, in the statement or in the check query. Without the option each
+SQL Server error passes as the expected one.
 
 Errors: when SQL Server and the target both raise an error, the case passes only when the two errors have a class in
 common (ERROR_CLASSES: cardinality, divide by zero, conversion, overflow, ...; an error can be in more than one class,
@@ -64,18 +71,16 @@ pinned rows says so.
 One line per case and target: PASS, FAIL (with the diff hint), KNOWN or SKIP; then the counts per category and per
 rule. Exit 1 on any FAIL, 2 when the engines cannot be used. When no schemas case can run (their databases are
 missing, for example on ``run_engines.sh``) a line says so; with ``--gate`` that is a FAIL.
-``--out`` writes the JSON results. ``--accept-golden`` writes the translation of every PASS and KNOWN case into
-``expect.<target>.sql`` of the corpus files (not with --disable-rule or --mutate-expected).
+``--out`` writes the JSON results. ``--accept-golden`` writes the digest of every PASS and KNOWN translation into
+``proved`` of ``tests/corpus_digest.json`` (not with --disable-rule or --mutate-expected), and its text into
+``expect.<target>.sql`` when the case has one there. With it a translation whose digest or text differs runs on the
+engines too; it is accepted only when its result is right, and one line names each replaced digest.
 
 ``--accept-reference`` (with ``--only``) writes the SQL Server result of each listed case whose reference changed
 into its ``expect.mssql`` (after a change of the fixture: the cases whose rows read the changed values).
 
 An Oracle translation must be driver-ready (python-oracledb runs it as it is: no SQL*Plus "/" line, no last ";"
 outside PL/SQL); one that is not is a FAIL.
-
-``--record-reference FILE`` writes the SQL Server result of every case of this run that is a finish case of FILE
-(``tools/tsql_finish_cases.json``) into its ``mssql_result`` (the probe format); then
-``tools/tsql_corpus_from_probe.py`` makes it the expected SQL Server rows of the case.
 
 Negative controls: ``--disable-rule M08 --only dml/u15,dml/d12`` (NC2), ``--disable-rule D02 --only
 dates/dateadd_month,dates/dateadd_year_minus`` (NC3), ``--mutate-expected select/top_pct_ties`` (NC4): each must FAIL.
@@ -99,7 +104,9 @@ TARGETS = ("oracle", "postgres")
 SHARED = "probe_fixture"
 sys.path.insert(0, str(TOOL_DIR))
 sys.path.insert(1, str(TOOL_DIR / "tests" / "engines"))
+sys.path.insert(2, str(TOOL_DIR / "tests"))
 
+import corpus_digest  # noqa: E402
 import tsql_engine as eng  # noqa: E402
 
 quiet = False
@@ -129,6 +136,15 @@ def load_corpus(categories, only=None, rule=None):
                 continue
             out.append(case)
     return out
+
+
+COMMITTED_CHANGE = re.compile(r"(?i)\b(?:ALTER|DROP|TRUNCATE)\s+TABLE\b")
+
+
+def run_order(cases):
+    def last(case):
+        return case["mode"] == "write" and COMMITTED_CHANGE.search(case["tsql"]) is not None
+    return sorted(cases, key=lambda case: (CATEGORIES.index(case["category"]), last(case)))
 
 
 class Names:
@@ -213,13 +229,13 @@ class Schemas:
 
 # -- one case ------------------------------------------------------------------------------------------------------
 
-# A GO line ends a batch: SSMS and sqlcmd send the batches one after the other on one connection, and so did the
-# probe for its GO cases (results/select_src/manual.py). SQL Server itself reads GO as a name (Msg 102, or an alias).
+# A GO line ends a batch: SSMS and sqlcmd send the batches one after the other on one connection, and so did the run
+# that recorded the GO cases. SQL Server itself reads GO as a name (Msg 102, or an alias).
 GO_LINE = re.compile(r"(?im)^[ \t]*GO[ \t]*(?:--[^\n]*)?$")
 
 
 def mssql_batches(text):
-    """The batches of a T-SQL text, split at GO lines as the probe split them."""
+    """The batches of a T-SQL text, split at GO lines."""
     return [b.strip() for b in GO_LINE.split(text) if b.strip()] or [text]
 
 
@@ -238,21 +254,21 @@ ERROR_CLASSES = (
     ("invalid_argument", {127, 536, 537, 1014, 3623, 8730, 9828}, {1428}, {
         "InvalidArgumentForLogarithm", "InvalidArgumentForPowerFunction", "SubstringError",
         "InvalidRowCountInLimitClause"}),
-    ("overflow", {220, 232, 234, 237, 244, 248, 292, 294, 517, 535, 8115, 8170},
+    ("overflow", {220, 232, 234, 237, 244, 248, 292, 294, 517, 535, 8115, 8170, 9837},
      {1426, 1438, 1440, 1455, 1841, 1873, 2290}, {"NumericValueOutOfRange", "CheckViolation", "DatetimeFieldOverflow"}),
     ("truncation", {292, 2628, 8115, 8152}, {1401, 1440, 1441, 12899}, {"StringDataRightTruncation"}),
     ("identity", {544}, {32795}, {"GeneratedAlways"}),
     # Msg 242 "the conversion .. resulted in an out-of-range value" is ORA-01841 "(full) year must be between -4713
     # and +9999" and the PostgreSQL "timestamp too large" / "timestamp out of range" (PG_TEXT_CLASSES): the date
     # value leaves the range of its type
-    ("conversion", {235, 241, 242, 245, 293, 295, 8114, 8169}, {1722, 1830, 1840, 1841, 1843, 1847, 1858, 1861},
+    ("conversion", {235, 241, 242, 245, 289, 293, 295, 8114, 8169}, {1722, 1830, 1840, 1841, 1843, 1847, 1858, 1861},
      {"InvalidTextRepresentation", "InvalidDatetimeFormat", "DatetimeFieldOverflow"}),
     # Msg 206 "operand type clash" and Msg 402 "the data types .. are incompatible": SQL Server rejects the types of
     # the statement for every value; Oracle ORA-00932 "inconsistent datatypes" and ORA-01790 and the PostgreSQL
     # UndefinedFunction "operator does not exist" and DatatypeMismatch reject the types too (the implicit matrix of
     # Varchar = bit, a union of varchar and bit)
     ("incompatible", {206, 402}, {932, 1790}, {"UndefinedFunction", "DatatypeMismatch"}),
-    ("unique", {2601, 2627}, {1}, {"UniqueViolation"}),
+    ("unique", {1505, 2601, 2627}, {1, 1452}, {"UniqueViolation"}),
     ("not_null", {515}, {1400, 1407}, {"NotNullViolation"}),
     ("foreign_key", {547}, {2291, 2292}, {"ForeignKeyViolation"}),
     # Msg 213 "column name or number of supplied values does not match table definition"; ORA-00947 "not enough
@@ -269,13 +285,20 @@ MSSQL_TEXT_CLASSES = {
 }
 
 
+MSG_NUMBER = re.compile(r"Msg (\d+)")
+
+
+def message_number(text):
+    found = MSG_NUMBER.search(text or "")
+    return int(found.group(1)) if found else None
+
+
 def error_classes(engine, text):
     """The classes of an error text of ``engine`` (a frozenset, empty when it is in no class): the classes of
     ERROR_CLASSES, and "syntax" for an Oracle ORA-009xx or a PostgreSQL syntax error."""
     text = text or ""
     if engine == "mssql":
-        found = re.search(r"Msg (\d+)", text)
-        number = int(found.group(1)) if found else None
+        number = message_number(text)
         by_text = {name for word, name in MSSQL_TEXT_CLASSES.get(number, ()) if word in text}
         return frozenset({name for name, ms, _, _ in ERROR_CLASSES if number in ms} | by_text)
     if engine == "oracle":
@@ -351,7 +374,7 @@ def _go_once(engine, main_sql, check_sql, db, returning=None, tds=None):
 
 def go(engine, main_sql, check_sql, db, returning=None):
     """(result, check result) of the statement and the check query in one rolled-back transaction. SQL Server runs
-    the batches of the T-SQL one after the other; the result is the one of the last batch (the probe compared the
+    the batches of the T-SQL one after the other; the result is the one of the last batch (its
     last result set), or of the first batch with an error. ``returning``: the out binds of an Oracle M04
     translation (``Translation.returning``). The exact values keep every fraction digit of the time, datetime2 and
     datetimeoffset values of SQL Server (pymssql cuts the 7th): a result with such a value runs again in a rolled-back
@@ -385,12 +408,20 @@ def rows_problem(columns, rows, row_count, truncated, got, ordered, label):
     return None if cmp["equal"] else label + cmp["diff"]
 
 
-def expected_problem(exp, ref, ref_chk, ordered_main, ordered_check):
+def error_number_problem(expected, raised):
+    want, got = message_number(expected), message_number(raised)
+    if want is None or got == want:
+        return None
+    return "SQL Server raises %s, expected Msg %d (%s)" % ("Msg %d" % got if got is not None else "no Msg number", want,
+                                                           (raised or "")[:160])
+
+
+def expected_problem(exp, ref, ref_chk, ordered_main, ordered_check, error_numbers=False):
     """Text of a difference between the SQL Server run and expect.mssql, or None."""
     if exp.get("error"):
         if ref["ok"] and (ref_chk is None or ref_chk["ok"]):
             return "SQL Server ran without the expected error (%s)" % exp["error"][:160]
-        return None
+        return error_number_problem(exp["error"], (ref_chk if ref["ok"] else ref)["error"]) if error_numbers else None
     if not ref["ok"]:
         return "SQL Server error: %s" % ref["error"]
     if ref_chk is not None and not ref_chk["ok"]:
@@ -460,9 +491,9 @@ def mutate(exp):
 
 
 def compare_target(case, dml, ref, ref_chk, got, got_chk, ordered_main, ordered_check, aliases, target):
-    """The difference between the SQL Server run and the target run, or None. Two errors agree only in one stage
-   : an error of the statement against an error
-    of the check query is a difference (the target ran the statement that SQL Server rejected, or the other way)."""
+    """The difference between the SQL Server run and the target run, or None. Two errors agree only in one stage: an
+    error of the statement against an error of the check query is a difference (the target ran the statement that SQL
+    Server rejected, or the other way)."""
     if not ref["ok"] or (ref_chk is not None and not ref_chk["ok"]):
         ref_error = ref["error"] or (ref_chk or {}).get("error") or ""
         if not got["ok"] or (got_chk is not None and not got_chk["ok"]):
@@ -591,10 +622,10 @@ TYPE_LANE_INT = ("tinyint", "smallint", "int", "bigint", "bit")
 
 def type_lane(target, sql, db, columns):
     """(problem or None, the types read): the type of each variable column of a translated query on the target.
-    Oracle types every number as NUMBER (DUMP Typ=2), so the Oracle probe also reads the value: an integer variable
+    Oracle types every number as NUMBER (DUMP Typ=2), so the Oracle query also reads the value: an integer variable
     must hold no fraction (c = TRUNC(c)) and a decimal(p, s), money or smallmoney variable no more than s places
     (c = ROUND(c, s)). A translation that holds a WITH is read through an inline view on Oracle (a WITH clause
-    inside the WITH of the probe is ORA-32034)."""
+    inside the WITH of that query is ORA-32034)."""
     if not columns:
         return None, {}
     width = columns[0][5]
@@ -603,7 +634,7 @@ def type_lane(target, sql, db, columns):
         reads = ", ".join("pg_typeof(c%d)::text" % index for index, *_ in columns)
         probe = "WITH v01_q (%s) AS (%s) SELECT %s FROM v01_q" % (names, sql, reads)
     else:
-        # the probe is put together from parts: the SQL is never a format string (a LIKE 'new%' of T02 in it)
+        # the query is put together from parts: the SQL is never a format string (a LIKE 'new%' of T02 in it)
         refs = {index: "c%d" % index for index, *_ in columns}
         head_sql, tail_sql = "WITH v01_q (%s) AS (%s) SELECT " % (names, sql), " FROM v01_q"
         if re.search(r"\bWITH\b", sql, re.I):
@@ -682,7 +713,8 @@ def judge_translation(case, target, result, golden_ok):
     golden = expect.get("sql")
     if golden_ok and golden is not None and result.sql != golden:
         return "FAIL", "translation differs from the golden text: %s -- golden: %s" % (result.sql, golden)
-    return None, None
+    problem = corpus_digest.problem(case["id"], target, result) if golden_ok else None
+    return ("FAIL", problem) if problem else (None, None)
 
 
 def judge_known(expect, diff, dml, got, got_chk, target, ordered_main, ordered_check):
@@ -703,14 +735,28 @@ def judge_known(expect, diff, dml, got, got_chk, target, ordered_main, ordered_c
     return "KNOWN", "%s (pinned rows): %s" % (known, diff)
 
 
+def row_order(case):
+    text, check = case["tsql"], case.get("check")
+    dml = case["mode"] == "write" or bool(check)
+    ordered = case.get("ordered")
+    if ordered is None:
+        ordered = eng.tsql_order_info(check if dml and check else text)[0]
+    return dml, bool(ordered) and not dml, bool(ordered) and bool(check)
+
+
+def names_a_counter(counters, *texts):
+    return bool(counters) and re.search(r"(?i)\b(%s)\b" % "|".join(re.escape(name) for name in sorted(counters)),
+                                        "\n".join(text or "" for text in texts)) is not None
+
+
 DDL_TEXT = re.compile(r"(?is)^\s*(CREATE|ALTER|DROP)\b")
 
 
 def native_check(case, target, mapping):
-    """The probe's own check of a DDL case on the target (``proof_check``: a statement or a list), or None. The check
+    """The native check of a DDL case on the target (``proof_check``: a statement or a list), or None. The check
     query of a DDL case reads the SQL Server catalogue (sys.indexes, OBJECT_ID, COLUMNPROPERTY) or runs several
-    statements, which the translator refuses by design (R32, R01) or translates with the rules of other groups; the
-    native check of the probe reads what the DDL made instead. The DDL statement itself is still the translation
+    statements, which the translator refuses (R32, R01) or translates with other rules; the
+    native check reads what the DDL made instead. The DDL statement itself is still the translation
     under test, and the rows are still compared with the SQL Server check rows."""
     if case["mode"] != "write" or not DDL_TEXT.match(case.get("tsql") or ""):
         return None
@@ -726,14 +772,7 @@ def run_case(tsql, case, ctx):
     mapping = ctx.names.mapping(case)
     text = rename_text(case["tsql"], mapping)
     check_text = rename_text(case.get("check"), mapping)
-    renamed = text != case["tsql"] or check_text != case.get("check")
-    dml = case["mode"] == "write" or bool(case.get("check"))
-    if case.get("ordered") is not None:
-        ordered = bool(case["ordered"])
-    else:
-        ordered = eng.tsql_order_info(check_text if (dml and check_text) else text)[0]
-    ordered_main = ordered and not dml
-    ordered_check = ordered if check_text else False
+    dml, ordered_main, ordered_check = row_order(case)
     dbs = {engine: ctx.names.private((case.get("db") or {}).get(engine) or SHARED, case["category"])
            for engine in eng.ENGINES}
     skip = ctx.skip.get(case["category"])
@@ -741,9 +780,7 @@ def run_case(tsql, case, ctx):
         return [(target, "SKIP", skip, {}) for target in TARGETS]
 
     counters = ctx.counters.get(case["category"])
-    stateful = bool(counters and counters["names"]) and re.search(
-        r"(?i)\b(%s)\b" % "|".join(re.escape(n) for n in sorted(counters["names"])),
-        "%s\n%s" % (text, check_text or "")) is not None
+    stateful = names_a_counter(counters and counters["names"], text, check_text)
 
     def reset(engine):
         """Identity and sequence values survive the rollback of the cases before: put them back first."""
@@ -765,7 +802,7 @@ def run_case(tsql, case, ctx):
             exp, done = mutate(exp)
             if not done:
                 out.append(("mssql", "FAIL", "--mutate-expected: the case has no expected rows", {}))
-        problem = expected_problem(exp, ref, ref_chk, ordered_main, ordered_check)
+        problem = expected_problem(exp, ref, ref_chk, ordered_main, ordered_check, ctx.error_numbers)
         if problem:
             out.append(("mssql", "FAIL", "reference changed: " + problem,
                         {"mssql": {k: ref.get(k) for k in ("ok", "columns", "rows", "row_count", "affected",
@@ -779,10 +816,19 @@ def run_case(tsql, case, ctx):
             continue
         schema = ctx.schemas.get(case, target, mapping)
         options = tsql.Options(**(case.get("options") or {}))
-        result = tsql.translate(text, tsql.Context(target, case["mode"], schema, options), _disabled=ctx.disabled)
-        record = {"translation": result.sql, "refusal": result.refusal.to_dict() if result.refusal else None,
-                  "warnings": [n.id for n in result.warnings], "rules_applied": result.rules}
-        status, detail = judge_translation(case, target, result, golden_ok=not renamed)
+        result = public = tsql.translate(text, tsql.Context(target, case["mode"], schema, options),
+                                         _disabled=ctx.disabled)
+        if mapping:
+            public = tsql.translate(case["tsql"], tsql.Context(target, case["mode"], ctx.schemas.get(case, target, {}),
+                                                               options), _disabled=ctx.disabled)
+        record = {"translation": public.sql, "digest": corpus_digest.digest(public),
+                  "refusal": public.refusal.to_dict() if public.refusal else None,
+                  "warnings": [n.id for n in public.warnings], "rules_applied": public.rules}
+        if result.sql != public.sql:
+            record["private_translation"] = result.sql
+        status, detail = judge_translation(case, target, public, golden_ok=not ctx.accept_golden)
+        if mapping and status != "FAIL":
+            status, detail = judge_translation(case, target, result, golden_ok=False)
         if status == "REFUSED":
             out.append((target, "PASS", "refused %s as expected" % result.refusal.id, record))
             continue
@@ -833,17 +879,16 @@ def run_case(tsql, case, ctx):
         elif diff:
             out.append((target, "FAIL", diff, record))
         else:
-            note = "" if expect.get("sql") is not None or renamed else "no golden"
-            out.append((target, "PASS", note, record))
-        record["accept"] = (not renamed and not problem and result.ok and result.sql is not None
-                            and out[-1][1] in ("PASS", "KNOWN"))
+            out.append((target, "PASS", "", record))
+        record["accept"] = not problem and result.sql is not None and out[-1][1] in ("PASS", "KNOWN")
     return out
 
 
 # -- set-up --------------------------------------------------------------------------------------------------------
 
 class Context:
-    pass
+    accept_golden = False
+    error_numbers = False
 
 
 def prepare(cases, ctx, args):
@@ -897,26 +942,30 @@ def prepare(cases, ctx, args):
 
 
 def accept_goldens(results):
-    """Write the accepted translations into expect.<target>.sql of the corpus files."""
-    by_category = collections.defaultdict(dict)
-    for item in results:
-        if item["record"].get("accept"):
-            by_category[item["category"]][(item["id"], item["target"])] = item["record"]["translation"]
-    for category, goldens in by_category.items():
+    """Write the digests of the accepted translations as proved, and the text of a case that has a full text."""
+    accepted = {(item["id"], item["target"]): item["record"] for item in results if item["record"].get("accept")}
+    known = set(corpus_digest.read())
+    changed = corpus_digest.accept({key: record["digest"] for key, record in accepted.items()})
+    for key in changed:
+        if key in known:
+            say("accept-golden: %s %s replaced: %s" % (*key, " ".join(accepted[key]["translation"].split())[:400]))
+    say("accept-golden: %d digest(s) proved, %d of them new or changed" % (len(accepted), len(changed)))
+    for category in sorted({item["category"] for item in results if item["record"].get("accept")}):
         path = CORPUS / ("%s.json" % category)
         with open(path, encoding="utf-8") as handle:
             doc = json.load(handle)
-        changed = 0
+        texts = 0
         for case in doc["cases"]:
             for target in TARGETS:
-                sql = goldens.get((case["id"], target))
-                if sql is not None and case["expect"][target].get("sql") != sql:
-                    case["expect"][target]["sql"] = sql
-                    changed += 1
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(doc, handle, ensure_ascii=False, indent=1)
-            handle.write("\n")
-        say("accept-golden: %s.json %d golden translation(s) written" % (category, changed))
+                record, golden = accepted.get((case["id"], target)), case["expect"][target].get("sql")
+                if record is not None and golden is not None and golden != record["translation"]:
+                    case["expect"][target]["sql"] = record["translation"]
+                    texts += 1
+        if texts:
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(doc, handle, ensure_ascii=False, indent=1)
+                handle.write("\n")
+            say("accept-golden: %s.json %d full text(s) written" % (category, texts))
 
 
 def accept_references(results, references, cases):
@@ -961,39 +1010,6 @@ def accept_references(results, references, cases):
         say("accept-reference: %s.json %d SQL Server result(s) written" % (category, written))
 
 
-def _probe_result(result):
-    if result is None:
-        return None
-    out = {k: result.get(k) for k in ("columns", "rows", "row_count", "affected")}
-    out["error"] = None if result.get("ok") else result.get("error")
-    return out
-
-
-def record_references(path, references):
-    """Write the SQL Server results of the finish cases of this run into ``path`` (``mssql_result``)."""
-    with open(path, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    written = 0
-    for record in doc["cases"]:
-        found = references.get("%s/%s" % (record["category"], record["id"]))
-        if found is None:
-            continue
-        ref, ref_chk = found
-        if record["category"] == "dml":
-            record["mssql_result"] = {"main": {"affected": ref.get("affected"),
-                                               "error": None if ref.get("ok") else ref.get("error")},
-                                      "check": _probe_result(ref_chk) or {}}
-        else:
-            record["mssql_result"] = _probe_result(ref)
-            if ref_chk is not None:
-                record["mssql_check"] = _probe_result(ref_chk)
-        written += 1
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=1)
-        handle.write("\n")
-    say("record-reference: %d SQL Server result(s) written to %s" % (written, path))
-
-
 def lock(prefix):
     handle = open(os.path.join(tempfile.gettempdir(), "tsql-translator-engines-%s.lock" % prefix), "w")
     try:
@@ -1034,16 +1050,14 @@ def main(argv=None):
                         help="the finish gate: a run in which no schemas case can run is a FAIL")
     parser.add_argument("--no-type-lane", action="store_true",
                         help="do not read the target type of the variable columns of the V01 cases")
-    parser.add_argument("--record-reference", metavar="FILE",
-                        help="write the SQL Server results of the finish cases of FILE (tools/tsql_finish_cases.json)")
+    parser.add_argument("--error-numbers", action=argparse.BooleanOptionalAction, default=Context.error_numbers,
+                        help="a SQL Server error with another Msg number than the expected one is a FAIL")
     args = parser.parse_args(argv)
     quiet = args.quiet
     if args.env_dir:
         eng.set_env_dir(args.env_dir)
     if args.accept_golden and (args.disable_rule or args.mutate_expected):
         parser.error("--accept-golden cannot go with --disable-rule or --mutate-expected")
-    if args.record_reference and (args.disable_rule or args.mutate_expected):
-        parser.error("--record-reference cannot go with --disable-rule or --mutate-expected")
     if args.accept_reference and (args.disable_rule or args.mutate_expected or not args.only):
         parser.error("--accept-reference needs --only and cannot go with --disable-rule or --mutate-expected")
     if args.write_fixture_digest and not args.private_fixture:
@@ -1068,13 +1082,16 @@ def main(argv=None):
     ctx.names = Names(args.db_prefix, private_fixture=args.private_fixture)
     ctx.schemas = Schemas(tsql_schema)
     ctx.disabled = frozenset(args.disable_rule)
+    ctx.accept_golden = args.accept_golden
+    ctx.error_numbers = args.error_numbers
     ctx.type_lane = not args.no_type_lane
     ctx.mutate = set(args.mutate_expected)
     ctx.skip = {}
     ctx.failed_setup = {}
     ctx.references = {}
     ctx.counters = {}
-    cases = load_corpus(args.category or CATEGORIES, set(args.only.split(",")) if args.only else None, args.rule)
+    cases = run_order(load_corpus(args.category or CATEGORIES, set(args.only.split(",")) if args.only else None,
+                                  args.rule))
     say("cases: %d; engines: %s; env dir: %s; packages: %s" % (
         len(cases), ", ".join(eng.ENGINES), eng.ENV_DIR, json.dumps(eng.package_versions(), sort_keys=True)))
     built = []
@@ -1152,8 +1169,6 @@ def main(argv=None):
                           handle, ensure_ascii=False, indent=1, default=str)
         if args.accept_golden:
             accept_goldens(results)
-        if args.record_reference:
-            record_references(args.record_reference, ctx.references)
         if args.accept_reference:
             accept_references(results, ctx.references, cases)
     finally:

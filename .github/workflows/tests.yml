@@ -1,0 +1,150 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  split:
+    name: Each test is in one part
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      parts: ${{ steps.split.outputs.parts }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+      - run: pip install ".[test,engines]"
+      - name: Compare the parts with the whole run
+        id: split
+        env:
+          PARTS: |
+            [
+              {"name": "corpus, query", "arguments": "tests/test_checks.py -k 'test_corpus and query'"},
+              {"name": "corpus, dml", "arguments": "tests/test_checks.py -k 'test_corpus and dml'"},
+              {"name": "corpus, other categories", "arguments": "tests/test_checks.py -k 'test_corpus and not query and not dml'"},
+              {"name": "unit and static checks", "arguments": "tests/test_checks.py -k 'not test_corpus'"},
+              {"name": "positions and generators", "arguments": "tests/test_positions.py tests/test_generators.py tests/test_schema_documents.py"},
+              {"name": "other tests", "arguments": "tests --ignore=tests/test_checks.py --ignore=tests/test_positions.py --ignore=tests/test_generators.py --ignore=tests/test_schema_documents.py"}
+            ]
+        run: |
+          python - <<'SCRIPT'
+          import collections
+          import json
+          import os
+          import shlex
+          import subprocess
+          import sys
+
+
+          def collect(arguments):
+              command = [sys.executable, "-m", "pytest", "--collect-only", "-q", *shlex.split(arguments)]
+              run = subprocess.run(command, stdout=subprocess.PIPE, text=True)
+              if run.returncode:
+                  sys.exit("%s\n%s: exit code %d" % (run.stdout, shlex.join(command), run.returncode))
+              return collections.Counter(
+                  line for line in run.stdout.splitlines() if line.startswith("tests/") and "::" in line)
+
+
+          parts = json.loads(os.environ["PARTS"])
+          whole, split = collect(""), collections.Counter()
+          for part in parts:
+              tests = collect(part["arguments"])
+              print("%5d  %s" % (sum(tests.values()), part["name"]))
+              split += tests
+          print("%5d  python -m pytest" % sum(whole.values()))
+          lost, twice = whole - split, split - whole
+          if lost or twice or not whole:
+              sys.exit("in no part: %s\nin more than one part: %s" % (sorted(lost), sorted(twice)))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("parts=%s\n" % json.dumps(parts))
+          SCRIPT
+
+  tests:
+    name: Python ${{ matrix.python }}, ${{ matrix.part.name }}
+    needs: split
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        part: ${{ fromJSON(needs.split.outputs.parts) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install ".[test,engines]"
+      - run: python -m pytest ${{ matrix.part.arguments }}
+
+  package:
+    name: Wheel and source archive
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.11"
+      - run: pip install build==1.6.1
+      - run: python -m build
+      - name: Compare the archives with the repository
+        run: |
+          git ls-files tsql_translator | LC_ALL=C sort > "$RUNNER_TEMP/package.txt"
+          unzip -Z1 dist/*.whl 'tsql_translator/*' | LC_ALL=C sort | diff "$RUNNER_TEMP/package.txt" -
+          tar -tzf dist/*.tar.gz > "$RUNNER_TEMP/source.txt"
+          if grep -E '^[^/]+/tests/' "$RUNNER_TEMP/source.txt"; then
+            echo "the source archive holds the tests folder"
+            exit 1
+          fi
+      - name: Install the wheel in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/clean/bin/tsql-translate" --version
+      - name: Run the README examples
+        working-directory: ${{ runner.temp }}
+        run: |
+          PATH="$RUNNER_TEMP/clean/bin:$PATH" clean/bin/python - "$GITHUB_WORKSPACE"/README*.md <<'SCRIPT'
+          import re
+          import subprocess
+          import sys
+
+          for path in sys.argv[1:]:
+              with open(path, encoding="utf-8") as handle:
+                  text = handle.read()
+              commands = re.findall(r"^```console\n\$ (.*?\| tsql-translate[^\n]*\n)(.*?)^```", text, re.S | re.M)
+              programs = re.findall(r"^```python\n(.*?)^```", text, re.S | re.M)
+              if len(commands) != text.count("```console\n") or not commands or not programs:
+                  sys.exit("%s: an example that this step does not read" % path)
+              for command, expected in commands:
+                  shown = subprocess.run(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         text=True).stdout
+                  if shown != expected:
+                      sys.exit("%s: %s\nexpected:\n%s\nshown:\n%s" % (path, command, expected, shown))
+              for program in programs:
+                  exec(compile(program, path, "exec"), {"__name__": "example"})
+              print("%s: %d commands, %d programs" % (path, len(commands), len(programs)))
+          SCRIPT

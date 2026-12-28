@@ -1,32 +1,26 @@
-"""Static checks of group i8 (no engine, no database).
+"""Static checks of the offsets of LAG, of the int arguments of SUBSTRING and of the functions that a target does not
+have (no engine, no database).
 
-* ``lag_offset_class``: G7-1: SQL Server Msg 8730 (a negative LAG or LEAD offset that is known only at run time) is
-  in the class invalid_argument, as the Oracle ORA-01428 and the PostgreSQL LN(0) guard of X13 that the targets raise
-  for it; the judge of the matrices then passes the six cells of f7all (LAG(id, e_int), LAG(id, e_bi), LAG(x, 1 - 2)).
-* ``substring_int_parameters``: G7-2: SQL Server converts the start and the length of SUBSTRING to int, as CAST(x AS
-  int) does (measured: 3000000000, 3000000000.0, CAST(3000000000 AS bigint), a bigint column or variable past the int
-  range and 2147483648 raise Msg 8115; 2.7 is 2, -2.7 is -2, -0.5 is the length 0, 2147483647.9 is 2147483647;
-  CAST(2 AS bigint) is 2; NULL gives NULL; a float, money, bit or text argument raises Msg 8116). Each bigint or
-  decimal start and length gets the int conversion on both targets (the range raise of the CAST entry); an int,
-  smallint or tinyint argument keeps its form; the Msg 8116 kinds stay refused.
-* ``no_target_functions``: G7-4: a T-SQL function that reached a target as it was written although the target does
-  not have it (an in-process translation of one call of each known T-SQL function, then the engines: LOUD) is
-  refused (R25): DATETIMEOFFSETFROMPARTS and CONTEXT_INFO() on both targets (ORA-00904, UndefinedFunction), the
-  niladic USER on both (a quoted column there), SESSION_USER, JSON_VALUE and JSON_QUERY on Oracle (ORA-00904; SQLGlot
-  writes JSON_EXTRACT_SCALAR and JSON_EXTRACT). The forms that the targets run stay translated: SESSION_USER,
-  JSON_VALUE and JSON_QUERY on PostgreSQL, CURRENT_USER, USER_NAME(), a quoted column [user] and a qualified u.user.
+* ``lag_offset_class``: SQL Server Msg 8730 (a negative LAG or LEAD offset that is known only at run time) is in the
+  class invalid_argument, as the Oracle ORA-01428 and the PostgreSQL LN(0) guard of X13 that the targets raise for it;
+  the judge of the matrices then passes the six cells of f7all (LAG(id, e_int), LAG(id, e_bi), LAG(x, 1 - 2)).
+* ``substring_int_parameters``: SQL Server converts the start and the length of SUBSTRING to int, as CAST(x AS int)
+  does (measured: 3000000000, 3000000000.0, CAST(3000000000 AS bigint), a bigint column or variable past the int range
+  and 2147483648 raise Msg 8115; 2.7 is 2, -2.7 is -2, -0.5 is the length 0, 2147483647.9 is 2147483647; CAST(2 AS
+  bigint) is 2; NULL gives NULL; a float, money, bit or text argument raises Msg 8116). Each bigint or decimal start
+  and length gets the int conversion on both targets (the range raise of the CAST entry); an int, smallint or tinyint
+  argument keeps its form; the Msg 8116 kinds stay refused.
+* ``no_target_functions``: a T-SQL function that reached a target as it was written although the target does not have
+  it (an in-process translation of one call of each known T-SQL function, then the engines: LOUD) is refused (R25):
+  DATETIMEOFFSETFROMPARTS and CONTEXT_INFO() on both targets (ORA-00904, UndefinedFunction), the niladic USER on both
+  (a quoted column there), JSON_VALUE and JSON_QUERY on both (Oracle: ORA-00904; the PostgreSQL operators ->> and ->
+  give a text for an object, an array and a scalar where SQL Server gives NULL, and read lax and strict as a key),
+  SESSION_USER on Oracle (ORA-00904). The forms that the targets run stay translated: SESSION_USER on PostgreSQL,
+  CURRENT_USER, USER_NAME(), a quoted column [user] and a qualified u.user.
 """
 
-import importlib
-import sys
 
-
-def _module(env, folder, name):
-    path = str(env.tool_dir / folder)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module(name)
-
+from .helpers import tool
 
 MSG_8730 = "Msg 8730: Offset parameter for Lag and Lead functions cannot be a negative value."
 LAG_TARGET_ERRORS = (
@@ -42,8 +36,8 @@ LAG_OTHER_ERRORS = (
 
 
 def lag_offset_class(env):
-    engines = _module(env, "tests/engines", "check_tsql_engines")
-    matrix = _module(env, "tools", "tsql_write_matrix")
+    engines = tool("check_tsql_engines")
+    matrix = tool("tsql_write_matrix")
     ms = engines.error_classes("mssql", MSG_8730)
     env.check("Msg 8730 is in the class invalid_argument", "invalid_argument" in ms, sorted(ms))
     got = []
@@ -118,7 +112,7 @@ def substring_int_parameters(env):
             r = env.translate(text, target)
             if not r.ok or not _int_converted(r.sql, target):
                 bad.append((target, text[7:60], r.refusal.message[:80] if not r.ok else " ".join(r.sql.split())[:160]))
-    env.check("G7-2: a bigint or decimal start or length of SUBSTRING gets the int conversion on both targets (Msg "
+    env.check("a bigint or decimal start or length of SUBSTRING gets the int conversion on both targets (Msg "
               "8115 past the int range, the truncation of a decimal)", not bad, bad)
     kept = []
     for text, pg, ora in SUBSTRING_KEPT:
@@ -127,14 +121,14 @@ def substring_int_parameters(env):
             flat = " ".join(r.sql.split()) if r.ok else ""
             if not r.ok or want not in flat or (target == "oracle" and _int_converted(flat, target)):
                 kept.append((target, text[7:60], flat[:160] if r.ok else r.refusal.message[:80]))
-    env.check("G7-2: an int, smallint, tinyint or NULL start or length of SUBSTRING keeps its form", not kept, kept)
+    env.check("an int, smallint, tinyint or NULL start or length of SUBSTRING keeps its form", not kept, kept)
     refused = []
     for text in SUBSTRING_8116:
         for target in env.targets:
             r = env.translate(text, target)
             if r.ok or "8116" not in r.refusal.message:
                 refused.append((target, text[7:60]))
-    env.check("G7-2: a float or money start or length of SUBSTRING stays refused (Msg 8116)", not refused, refused)
+    env.check("a float or money start or length of SUBSTRING stays refused (Msg 8116)", not refused, refused)
 
 
 NO_TARGET_REFUSED = (
@@ -146,13 +140,11 @@ NO_TARGET_REFUSED = (
     ("SELECT USER AS v", ("oracle", "postgres"), "USER has no translation"),
     ("SELECT customer_id FROM customers WHERE name <> user", ("oracle", "postgres"), ""),
     ("SELECT SESSION_USER AS v", ("oracle",), "SESSION_USER has no translation on oracle"),
-    ("SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v", ("oracle",), "JSON_VALUE has no translation on oracle"),
-    ("SELECT JSON_QUERY('{\"a\":[1]}', '$.a') AS v", ("oracle",), "JSON_QUERY has no translation on oracle"),
+    ("SELECT JSON_VALUE('{\"a\":true}', '$.a') AS v", ("oracle", "postgres"), "JSON_VALUE has no translation on "),
+    ("SELECT JSON_QUERY('{\"a\":[1]}', '$.a') AS v", ("oracle", "postgres"), "JSON_QUERY has no translation on "),
 )
 NO_TARGET_KEPT = (
     ("SELECT SESSION_USER AS v", ("postgres",)),
-    ("SELECT JSON_VALUE('{\"a\":1}', '$.a') AS v", ("postgres",)),
-    ("SELECT JSON_QUERY('{\"a\":[1]}', '$.a') AS v", ("postgres",)),
     ("SELECT CURRENT_USER AS v", ("oracle", "postgres")),
     ("SELECT USER_NAME() AS v", ("oracle", "postgres")),
     ("SELECT DATETIME2FROMPARTS(2020, 1, 2, 3, 4, 5, 6, 1) AS v", ("oracle", "postgres")),
@@ -167,7 +159,7 @@ def no_target_functions(env):
             r = env.translate(text, target)
             if r.ok or r.refusal.id != "R25" or reason not in r.refusal.message:
                 bad.append((target, text[7:60], " ".join(r.sql.split())[:120] if r.ok else r.refusal.message[:100]))
-    env.check("G7-4: a T-SQL function that a target does not have is refused there (R25 with its reason)", not bad,
+    env.check("a T-SQL function that a target does not have is refused there (R25 with its reason)", not bad,
               bad)
     kept = []
     for text, targets in NO_TARGET_KEPT:
@@ -175,7 +167,7 @@ def no_target_functions(env):
             r = env.translate(text, target)
             if not r.ok:
                 kept.append((target, text[7:60], r.refusal.message[:100]))
-    env.check("G7-4: the forms that a target runs stay translated", not kept, kept)
+    env.check("the forms that a target runs stay translated", not kept, kept)
 
 
 CHECKS = [lag_offset_class, substring_int_parameters, no_target_functions]

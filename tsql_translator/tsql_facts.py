@@ -9,29 +9,29 @@ module reads them and gives:
 * ``source_value(family, text, params)``: the exact value (a ``Fraction``) that SQL Server holds for a literal of a
   source family: a float literal is its binary64 value (0 below ``DBL_MIN``: SQL Server flushes a subnormal float
   literal), a real its binary32 value, decimal(p,s) the literal rounded half away from zero at s, money and
-  smallmoney at 4 decimals, bit 0 or 1. Literals and run-time values then take one plan (design step 4).
+  smallmoney at 4 decimals, bit 0 or 1. Literals and run-time values then take one plan.
 * ``final(target, family)``: the ``Final`` plan of a conversion of a number family to a number, datetime or
   smalldatetime target: the rounding, its step, the least and the greatest rounded value inside the range and the
   error number of each side. The order is always "round, then check" for these families (the facts of every
   number target and of datetime and smalldatetime from a number).
 * ``convert(target, family, value)``: the SQL Server result of an exact source value under ``final``: a
-  ``Fraction`` (days since 1900-01-01 for datetime and smalldatetime), or ``Raise(msg)``. Group gp of the v3 checks
+  ``Fraction`` (days since 1900-01-01 for datetime and smalldatetime), or ``Raise(msg)``. The static check group gp
   replays every measured fact of these pairs through it.
+* ``read_number_text(text, target)``: the exact value of a text converted to a number target, or ``Raise(msg)``.
 * ``bounds_facts(target, family)``: the facts rows of a pair (the evidence of its bounds).
 
-Unit B1 (the bounds design (c), step 3: the target finalizer of ``tsql_expr.finalize`` reads this
-model):
+The target finalizer (``tsql_casts.finalize``) reads these:
 
 * ``grid_bounds(target)``: the whole units of a day of datetime (ticks of 1/300 s) and smalldatetime (minutes) and
   the least and the greatest unit count inside the range, for the run-time form of a number converted to them.
 * ``text_final(target, family)``: the ``TextFinal`` plan of a value of a family converted to char(n), nchar(n),
   varchar(n) or nvarchar(n): what a text longer than n gives (cut, '*', or the SQL Server error), the padding of
-  char(n) and nchar(n) and its side, and the NULL of TRY_CAST, from the facts rows ``padding``
+  char(n) and nchar(n) and its side, and the NULL of TRY_CAST.
 * ``UUID_TEXT``: the length of the uniqueidentifier text that SQL Server reads and writes (36 characters; the
   characters after it are ignored).
 
-The other target types (date, time, datetime2, datetimeoffset) and the text and date source families of the number
-targets are facts rows only: their rules are in ``tsql_facts_data.FACTS`` and no plan reads them yet.
+The other target types (date, time, datetime2, datetimeoffset) and the date source families of the number targets are
+facts rows only: their rules are in ``tsql_facts_data.FACTS`` and no plan reads them yet.
 """
 
 import math
@@ -62,21 +62,6 @@ TARGET_KEYS = {"decimal": "decimal(p,s)", "numeric": "decimal(p,s)"}
 HALF = Fraction(1, 2)
 GRID_UNITS = {"datetime": TICKS_PER_DAY, "smalldatetime": MINUTES_PER_DAY}
 GRID_DAYS = {"datetime": DATETIME_DAYS, "smalldatetime": SMALLDATETIME_DAYS}
-DAY_TIES = (
-    ("SELECT CONVERT(varchar(30), CAST(CAST(0.0000015625 AS decimal(38,30)) AS datetime), 121)",
-     "1900-01-01 00:00:00.137"),
-    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0000015625 AS decimal(38,30)) AS datetime), 121)",
-     "1899-12-31 23:59:59.863"),
-    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0000046875 AS decimal(38,30)) AS datetime), 121)",
-     "1899-12-31 23:59:59.593"),
-    ("SELECT CONVERT(varchar(30), CAST(0.0009765625E0 AS datetime), 121)", "1900-01-01 00:01:24.377"),
-    ("SELECT CONVERT(varchar(30), CAST(-0.0009765625E0 AS datetime), 121)", "1899-12-31 23:58:35.623"),
-    ("SELECT CONVERT(varchar(30), CAST(-1.0009765625E0 AS datetime), 121)", "1899-12-30 23:58:35.623"),
-    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0009765625E0 AS real) AS datetime), 121)", "1899-12-31 23:58:35.623"),
-    ("SELECT CONVERT(varchar(30), CAST(0.015625E0 AS smalldatetime), 121)", "1900-01-01 00:23:00.000"),
-    ("SELECT CONVERT(varchar(30), CAST(CAST(0.046875 AS decimal(10,6)) AS smalldatetime), 121)",
-     "1900-01-01 01:08:00.000"),
-)
 TEXT_TARGETS = ("char(n)", "nchar(n)", "varchar(n)", "nvarchar(n)")
 TEXT_FAMILIES = {"tinyint": "int", "smallint": "int", "int": "int", "bigint": "bigint", "numeric": "decimal",
                  "decimal": "decimal", "float": "float", "real": "real", "money": "money", "smallmoney": "smallmoney",
@@ -84,21 +69,43 @@ TEXT_FAMILIES = {"tinyint": "int", "smallint": "int", "int": "int", "bigint": "b
                  "smalldatetime": "smalldatetime", "datetime2": "datetime2", "datetimeoffset": "datetimeoffset",
                  "uniqueidentifier": "uniqueidentifier", "uuid": "uniqueidentifier"}
 RIGHT_JUSTIFIED = ("money", "smallmoney")
-TEXT_MEASURED = (
-    ("SELECT TRY_CAST(CAST(1.5 AS money) AS char(3)), TRY_CAST(CAST(1.5 AS smallmoney) AS varchar(3)), "
-     "TRY_CAST(CAST(1.5 AS money) AS nchar(3)), TRY_CAST(CAST(123456 AS int) AS char(3)), "
-     "TRY_CAST(CAST(123456 AS int) AS nchar(3)), TRY_CAST(NEWID() AS char(10)), TRY_CAST(CAST(1.25E0 AS float) AS "
-     "char(3)), TRY_CAST(CAST(1.25 AS decimal(3,2)) AS char(3))", "NULL, NULL, NULL, '*  ', NULL, NULL, NULL, NULL"),
-    ("SELECT '[' + CAST(CAST('6F9619FF-8B86-D011-B42D-00C04FC964FF' AS uniqueidentifier) AS char(40)) + ']', "
-     "DATALENGTH(CAST(CAST('6F9619FF-8B86-D011-B42D-00C04FC964FF' AS uniqueidentifier) AS nchar(40)))",
-     "'[6F9619FF-8B86-D011-B42D-00C04FC964FF    ]', 80"),
-    ("SELECT '[' + CAST(CAST(5 AS money) AS char(8)) + ']', '[' + CAST(CAST(5 AS smallmoney) AS char(8)) + ']', "
-     "'[' + CAST(CAST(5 AS money) AS nchar(8)) + ']', '[' + CAST(CAST(-5 AS money) AS char(8)) + ']', "
-     "'[' + CAST(CAST(5 AS int) AS char(4)) + ']', '[' + CAST(CAST(1.5E0 AS float) AS char(6)) + ']', "
-     "'[' + CAST(CAST(1.5 AS decimal(3,1)) AS char(6)) + ']', '[' + CAST(CAST(1 AS bit) AS char(3)) + ']'",
-     "'[    5.00]', '[    5.00]', '[    5.00]', '[   -5.00]', '[5   ]', '[1.5   ]', '[1.5   ]', '[1  ]'"),
-)
 UUID_TEXT = 36
+INTEGER_TEXT = r"^ *[+-]? *[0-9]* *$"
+# X08: the text that TRY_CAST(.. AS decimal) reads (SQL Server 2022: spaces around and after the sign; '' / blank /
+# a lone sign / tab, CR, LF / exponent / $ / , give NULL)
+DECIMAL_TEXT = r"^ *[+-]? *([0-9]+\.?[0-9]*|\.[0-9]+) *$"
+# X08: the texts that TRY_CAST / TRY_CONVERT read as float, real, money or smallmoney (SQL Server
+# 2022, measured: funcs/try_number_*). WHITE: the Unicode white space (U+0009-U+000D, U+0020, U+0085, U+00A0,
+# U+1680, U+180E, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000; not U+200B or U+FEFF). CURRENCY: the
+# currency symbols of money. float: white space before the number, spaces after it, one sign, an exponent e, E, d or
+# D; '' and spaces are 0. money: spaces, then one sign and one currency symbol in either order (spaces between them),
+# spaces, digits and commas on both sides of one point, then white space; no digit is 0.
+TRY_WHITE = [0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0x85, 0xA0, 0x1680, 0x180E] + list(range(0x2000, 0x200B)) + [
+    0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
+TRY_CURRENCY = [0x24, 0xA2, 0xA3, 0xA4, 0xA5, 0x9F2, 0x9F3, 0xE3F, 0x17DB] + list(range(0x20A0, 0x20B2)) + [
+    0xFDFC, 0xFE69, 0xFF04, 0xFFE0, 0xFFE1, 0xFFE5, 0xFFE6]
+FLOAT_TRY_TEXT = r"^[W]*[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eEdD][+-]?[0-9]+)? *$"
+MONEY_TRY_TEXT = r"^ *([+-] *[C]?|[C] *[+-]?)? *[0-9,]*\.?[0-9,]*[W]*$"
+
+
+def _try_set(codes, python=False, oracle=False):
+    """The characters ``codes`` for a bracket expression: Python text, Oracle UNISTR text, PostgreSQL ARE escapes
+    (each character on its own: a range depends on the collation)."""
+    if python:
+        return "".join(re.escape(chr(c)) for c in codes)
+    if oracle:
+        return "".join("\\%04X" % c for c in codes)
+    return "".join("\\u%04x" % c for c in codes)
+
+
+def _python_try(template):
+    sets = {"W": TRY_WHITE, "C": TRY_CURRENCY}
+    return re.compile(re.sub(r"\[([WC])\]", lambda m: "[%s]" % _try_set(sets[m.group(1)], python=True), template))
+
+
+FLOAT_TRY_RE = _python_try(FLOAT_TRY_TEXT)
+MONEY_TRY_RE = _python_try(MONEY_TRY_TEXT)
+TRY_LEAD_WHITE = "".join(chr(c) for c in TRY_WHITE)
 
 
 @dataclass(frozen=True)
@@ -111,7 +118,7 @@ class Raise:
 class Final:
     """The plan of a conversion of a number family to a number, datetime or smalldatetime target: ``rounding`` one of
     "exact", "truncate" (toward zero), "half_away" (the nearest multiple of ``step``, a tie away from zero; also the
-    datetime tick and the smalldatetime minute of a day number: ``DAY_TIES``), "binary32" or "binary64" (the nearest
+    datetime tick and the smalldatetime minute of a day number), "binary32" or "binary64" (the nearest
     binary value, a tie to even), "nonzero" (bit); ``low`` and ``high`` the least and the greatest rounded value
     inside the range (None: no range error); ``msg_low`` and ``msg_high`` the SQL Server error numbers below and
     above; ``order`` "round, then check" (every measured pair of these families)."""
@@ -205,7 +212,7 @@ def final(target, family):
 def grid_bounds(target):
     """(units per day, least unit count, greatest unit count) of the run-time form of a day number converted to
     ``target`` ("datetime": ticks of 1/300 s, "smalldatetime": minutes): the day number rounded half away from zero
-    to a whole unit (``DAY_TIES``) is inside the range exactly when its unit count is between the two; None for
+    to a whole unit is inside the range exactly when its unit count is between the two; None for
     another target."""
     name = target_parts(target)[0]
     if name not in GRID_UNITS:
@@ -287,7 +294,7 @@ MONEY_INT_SPACE = 237
 
 def _result_space(target, family, value, msg):
     """The message of an overflow of a money or smallmoney value: into a decimal whose scale and the integer digits of the
-value need more than 38 digits, Msg 234
+    value need more than 38 digits, Msg 234
     (money) or 292 (smallmoney), "There is insufficient result space to convert a money value to numeric" (money
     922337203685477.5807 into decimal(38,24), 1.0000 into decimal(38,38); 999.995 into decimal(5,2) stays Msg 8115);
     a money value past the int range into tinyint or smallint, Msg 237 (256.0000 into tinyint stays Msg 232). Any
@@ -352,13 +359,61 @@ def source_value(family, text, precision=None, scale=None):
     return Raise(None)
 
 
+TEXT_ERRORS = {"tinyint": 245, "smallint": 245, "int": 245, "bigint": 8114, "bit": 245, "decimal": 8114, "float": 8114,
+               "real": 8114, "money": 235, "smallmoney": 293}
+
+
+def one_space(text):
+    return re.sub(" +", " ", text)
+
+
+def _text_number(text, name):
+    text = one_space(text)
+    if name == "bit" and text.strip(" ").lower() in ("true", "false"):
+        return Fraction(text.strip(" ").lower() == "true")
+    if name in INTS or name == "bit":
+        if not re.fullmatch(INTEGER_TEXT, text):
+            return None
+        cleaned = text.replace(" ", "")
+        return Fraction(Decimal(cleaned)) if cleaned.lstrip("+-") else Fraction(0)
+    if name == "decimal":
+        return Fraction(Decimal(text.replace(" ", ""))) if re.fullmatch(DECIMAL_TEXT, text) else None
+    if name in MONEYS:
+        if not MONEY_TRY_RE.fullmatch(text):
+            return None
+        cleaned = re.sub(r"[^0-9.-]", "", text)
+        return Fraction(Decimal(cleaned)) if re.search(r"[0-9]", cleaned) else Fraction(0)
+    if not text.strip(" "):
+        return Fraction(0)
+    if not FLOAT_TRY_RE.fullmatch(text):
+        return None
+    value = float(text.lstrip(TRY_LEAD_WHITE).rstrip(" ").replace("d", "e").replace("D", "e"))
+    if math.isinf(value):
+        return Fraction(2 if value > 0 else -2) ** 1025
+    return Fraction(0) if name == "float" and abs(value) < DBL_MIN else Fraction(value)
+
+
+def read_number_text(text, target):
+    name = target_parts(target)[0]
+    if name not in TEXT_ERRORS:
+        return None
+    value = _text_number(text, name)
+    if value is None:
+        return Raise(TEXT_ERRORS[name])
+    plan = final(target, "decimal")
+    rounded = round_value(plan, value)
+    if plan.low is not None and not plan.low <= rounded <= plan.high:
+        return Raise(_errors(TARGET_KEYS.get(name, name), "text")[rounded > plan.high])
+    return rounded
+
+
 @dataclass(frozen=True)
 class TextFinal:
     """The plan of a value of ``family`` converted to the text target ``target`` ("char(n)", "nchar(n)",
     "varchar(n)", "nvarchar(n)"): ``too_long`` what a SQL Server text longer than n gives: "cut" (the first n
     characters), "star" ('*'), "error" (``msg``, the SQL Server error; TRY_CAST gives NULL there: ``try_null``);
     ``pad`` True for char(n) and nchar(n) (blanks to n characters), ``right`` True when the padding goes before the
-    text (money and smallmoney in char(n) and nchar(n): '    5.00', ``TEXT_MEASURED``)."""
+    text (money and smallmoney in char(n) and nchar(n): '    5.00')."""
     target: str
     family: str
     too_long: str
@@ -371,10 +426,10 @@ class TextFinal:
 def text_final(target, family):
     """The ``TextFinal`` plan of converting a value of ``family`` (a key of ``TEXT_FAMILIES``) to the text type
     ``target`` (a type text: "char(10)", "nvarchar(5)"; or a key of ``TEXT_TARGETS``); None for a pair that the
-    facts do not hold. The rule is the ``truncation`` row of the pair: a '*' (int into char(n) and varchar(n)), the
-    first SQL Server error number that it names, else a cut; the padding is the ``padding`` row (char(n) and
-    nchar(n) pad, varchar(n) and nvarchar(n) keep the value). A text is cut in CAST, TRY_CAST and CONVERT (its row
-    names Msg 2628 for an INSERT into a column, after the cut)."""
+    facts do not hold. The rule is the ``truncation`` row of the pair: its ``result`` is "star" (int into char(n) and
+    varchar(n)), "error" (``msg``: the SQL Server error number) or "cut"; the padding is the ``padding`` row (char(n)
+    and nchar(n) pad, varchar(n) and nvarchar(n) keep the value). A text is cut in CAST, TRY_CAST and CONVERT (its
+    text names Msg 2628 for an INSERT into a column)."""
     name = target_parts(target)[0]
     key = name + "(n)" if not target.endswith("(n)") else target
     family = TEXT_FAMILIES.get(family, family)
@@ -384,15 +439,7 @@ def text_final(target, family):
     rule = rows.get("truncation")
     if rule is None:
         return None
-    text = rule["rule"]
-    found = re.search(r"Msg (\d+)", text)
-    cut = text.find(" cut")
-    if "gives '*'" in text:
-        too_long, msg = "star", None
-    elif found and (cut < 0 or found.start() < cut):
-        too_long, msg = "error", int(found.group(1))
-    else:
-        too_long, msg = "cut", None
+    too_long, msg = rule["result"], rule["msg"]
     pad = key in ("char(n)", "nchar(n)")
     return TextFinal(key, family, too_long, msg, pad, pad and family in RIGHT_JUSTIFIED, too_long == "error")
 

@@ -1,44 +1,52 @@
-"""Checks of the translator without a database: the corpus (part a) and the static checks (part b).
+"""Checks of the translator without a database: the corpus, the unit checks and the static checks.
 
-usage: python tests/check_tsql.py [--part a|b|all] [--category C] [--only ID[,ID]] [--rule PREFIX] [--disable-rule ID]...
-                                  [--gate] [--verbose] [--fake-sqlglot-version V]
+usage: python tests/check_tsql.py [--part a|corpus|units|b|structure|all] [--category C] [--only ID[,ID]]
+                                  [--rule PREFIX] [--disable-rule ID]... [--verbose] [--fake-sqlglot-version V]
 
 Run it with a Python that has sqlglot 30.23.0 and this package (``pip install -e ".[test]"``). No database, no
 network. ``python -m pytest`` runs the same checks (tests/test_checks.py).
 
-Part a: every case of ``tsql_corpus/*.json`` and target through ``tsql.translate()`` with the catalogue of the case
-(``schema_fixture.json`` per category, ``schema_oracle_subset.json`` / ``schema_pg_subset.json`` for the schemas
-cases): the refusal id must equal ``expect.<target>.refuse``, the warnings must hold ``expect.<target>.warnings`` and
-``sql`` must equal the golden text ``expect.<target>.sql``. A null golden is counted ("no golden"); with ``--gate``
-it is a FAIL. A refusal by an internal check or an internal error (its message has "internal:" or "internal
-error": INTERNAL) is a FAIL even when the case expects that refusal id. Then the unit checks: the pre-pass (GO and $
-inside strings and comments untouched, GO n, a variable across GO), V01, determinism, thread safety (8 threads
-translate the corpus at the same time and give the serial results), the version guard (a fake
-``sqlglot.__version__`` turns the translator off) and the time (median and p95 per case; a corpus median over 5 ms
-is a FAIL). Counts per category and per rule are printed at the end.
+Part corpus: every case of ``tsql_corpus/*.json`` and target through ``tsql.translate()`` with the catalogue of the
+case (``schema_fixture.json`` per category, ``schema_oracle_subset.json`` / ``schema_pg_subset.json`` for the schemas
+cases). The refusal id must equal ``expect.<target>.refuse``, the warnings must hold ``expect.<target>.warnings``, and
+the SQL text, the keyword and the warning ids must have the digest of ``corpus_digest.json`` (tests/corpus_digest.py
+writes it); a missing digest is a FAIL. The cases with a full text in ``expect.<target>.sql`` must have that text too.
+A refusal by an internal check or an internal error (its message has "internal:" or "internal error": INTERNAL) is a
+FAIL even when the case expects that refusal id, and also for a target that the case skips. Counts per category and per
+rule are printed at the end.
 
-Part b: the static checks of the source and the corpus: every substitution of a variable value goes through one
-function, every write goes through one conversion point (the write matrix), the groups of ``tests/static_checks``
-and the structure of the corpus and its tools (every SQL Server error that a running target must match has a class
-of the engine harness, every ``known_error`` is a class).
+Part units: the functions of ``UNIT_CHECKS``, each alone: the pre-pass (GO and $ inside strings and comments
+untouched, GO n, a variable across GO), V01, the rule groups, determinism, thread safety (8 threads translate a sample
+of every category and mode at the same time and give the serial results) and the median time of a sample of the
+corpus (over 5 ms is a FAIL); and the version guard (a fake ``sqlglot.__version__`` turns the translator off). Part a
+is corpus and units.
 
-Negative controls: ``--disable-rule N06`` (the cases of the rule FAIL once their goldens exist),
-``--fake-sqlglot-version 30.24.0`` (the translator is off, part a FAILs).
+Part structure: every substitution of a variable value goes through one function, every write goes through one
+conversion point (the write matrix), and the structure of the corpus and its tools (every SQL Server error that a
+running target must match has a class of the engine harness, every ``known_error`` is a class). Part b is the groups of
+``tests/static_checks`` and structure.
+
+The parts share no state, so each can run in a process of its own (corpus also by ``--category``).
+
+Negative controls: ``--disable-rule N06`` (the cases of the rule FAIL), ``--fake-sqlglot-version 30.24.0`` (the
+translator is off, part a FAILs).
 
 Prints one line per FAIL (every line with --verbose) and the counts; exits 1 when a check fails.
 """
 import argparse
+import ast
 import collections
-import contextlib
 import dataclasses
+import functools
 import gc
+import inspect
 import json
-import os
 import re
 import statistics
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
@@ -46,15 +54,20 @@ CORPUS = TOOL_DIR / "tests" / "tsql_corpus"
 CATEGORIES = ("select", "funcs", "dates", "query", "dml", "schemas")
 TARGETS = ("oracle", "postgres")
 MEDIAN_LIMIT_MS = 5.0
-# the unit checks, each next to the others of its rule (value_form_checks runs them)
-VALUE_FORM_UNITS = []
+MEDIAN_STEP = 10
+SAMPLE_SIZE = 25
+THREADS = 8
 sys.path.insert(0, str(TOOL_DIR))
 sys.path.insert(0, str(TOOL_DIR / "tests"))
+import corpus_digest  # noqa: E402
+import static_checks  # noqa: E402
 import time_limits  # noqa: E402 - the one rule for the time limits of the checks
+from static_checks import helpers, source_index  # noqa: E402
+from static_checks.helpers import INTERNAL, internal_refusal, refused, sql_of  # noqa: E402, F401
 
 failures = []
+recorded = []
 verbose = False
-INTERNAL = re.compile(r"\binternal(?::|\s+error\b)", re.I)
 # an N'..' literal in a translation (not the N at the end of a name or of another literal); the T rules fold the
 # comparisons around it, so a check asks whether the N stays, not where it stands
 N_LITERAL = re.compile(r"(?<![A-Za-z0-9_$#'])N'")
@@ -95,6 +108,7 @@ def empty_identifier(sql):
 def check(name, ok, detail=""):
     if verbose or not ok:
         print("%s  %s%s" % ("PASS" if ok else "FAIL", name, ("  -- " + str(detail)[:400]) if detail and not ok else ""))
+    recorded.append(name)
     if not ok:
         failures.append(name)
     return ok
@@ -117,6 +131,7 @@ def load_corpus(categories, only=None, rule=None):
     return out
 
 
+@functools.lru_cache(maxsize=None)
 def load_schemas(tsql_schema):
     """{(schema name, category, target): TsqlSchema} of the corpus catalogue documents."""
     with open(CORPUS / "schema_fixture.json", encoding="utf-8") as handle:
@@ -143,16 +158,12 @@ def translate_case(tsql, schemas, case, target, disabled):
     return tsql.translate(case["tsql"], ctx, _disabled=disabled)
 
 
-def internal_refusal(result):
-    """The message of a refusal by an internal check or an internal error (INTERNAL), else None."""
-    if result is None or result.ok or result.refusal is None:
-        return None
-    message = result.refusal.message or ""
-    return message if INTERNAL.search(message) else None
+def coverage_refusal(result):
+    return refused(result, "(the check of the written values:", internal=True)
 
 
 def judge(case, target, result):
-    """(status, detail): status PASS, FAIL or NOGOLDEN for one translation against the case expectations."""
+    """(status, detail): status PASS or FAIL for one translation against the case expectations and its digest."""
     expect = case["expect"][target]
     want = expect.get("refuse")
     if want:
@@ -172,39 +183,38 @@ def judge(case, target, result):
     if missing:
         return "FAIL", "warnings %s missing (shown %s)" % (missing, sorted(shown))
     golden = expect.get("sql")
-    if golden is None:
-        return "NOGOLDEN", None
-    if result.sql != golden:
+    if golden is not None and result.sql != golden:
         return "FAIL", "translation differs from the golden text:\n%s\n-- golden --\n%s" % (result.sql, golden)
-    return "PASS", None
+    problem = corpus_digest.problem(case["id"], target, result)
+    return ("FAIL", problem) if problem else ("PASS", None)
 
 
 def part_a_corpus(tsql, tsql_schema, args):
+    """Translate each selected case for each target and judge it. A target that the case skips is not judged, but an
+    internal refusal of it is a FAIL when its catalogue is here."""
     schemas = load_schemas(tsql_schema)
     cases = load_corpus(args.category or CATEGORIES, set(args.only.split(",")) if args.only else None, args.rule)
     disabled = frozenset(args.disable_rule or ())
     by_category = collections.defaultdict(collections.Counter)
     by_rule = collections.defaultdict(collections.Counter)
     times = []
-    results = {}
     internal = []
     for case in cases:
         for target in TARGETS:
-            if case["expect"][target].get("skip"):
+            skipped = bool(case["expect"][target].get("skip"))
+            if skipped and case_schema(schemas, case, target) is None:
                 continue
             started = time.perf_counter()
             result = translate_case(tsql, schemas, case, target, disabled)
             times.append((time.perf_counter() - started) * 1000)
-            results[(case["id"], target)] = (result.ok, result.sql, result.refusal.id if result.refusal else None)
-            status, detail = judge(case, target, result)
             found = internal_refusal(result)
             if found:
                 internal.append("%s %s" % (case["id"], target))
-                if status != "FAIL":
-                    status, detail = "FAIL", "an internal refusal: %s" % (
-                        found[:300])
-            if status == "NOGOLDEN" and args.gate:
-                status, detail = "FAIL", "no golden translation (run check_tsql_engines.py --accept-golden first)"
+            if skipped:
+                continue
+            status, detail = judge(case, target, result)
+            if found and status != "FAIL":
+                status, detail = "FAIL", "an internal refusal: %s" % found[:300]
             by_category[case["category"]][status] += 1
             for rule in case.get("rules") or ["none"]:
                 by_rule[rule][status] += 1
@@ -212,74 +222,27 @@ def part_a_corpus(tsql, tsql_schema, args):
     check("A internal-refusal gate: no corpus translation is refused by an internal check or an internal error (%d)"
           % len(internal), not internal, internal[:10])
     if times:
-        median = statistics.median(times)
-        p95 = sorted(times)[max(0, int(len(times) * 0.95) - 1)]
         print("time per translation: median %.2f ms, p95 %.2f ms, max %.1f ms (%d translations)"
-              % (median, p95, max(times), len(times)))
-        if not args.only and not args.rule:
-            name = "A corpus median time under %.0f ms" % MEDIAN_LIMIT_MS
-            check(name, time_limits.within(name, median, MEDIAN_LIMIT_MS), "%.2f ms" % median)
-    print("counts per category (PASS / FAIL / NOGOLDEN):")
+              % (statistics.median(times), sorted(times)[max(0, int(len(times) * 0.95) - 1)], max(times), len(times)))
+    print("counts per category (PASS / FAIL):")
     for category in sorted(by_category):
         c = by_category[category]
-        print("  %-8s %5d %5d %5d" % (category, c["PASS"], c["FAIL"], c["NOGOLDEN"]))
-    print("counts per rule (PASS / FAIL / NOGOLDEN):")
+        print("  %-8s %5d %5d" % (category, c["PASS"], c["FAIL"]))
+    print("counts per rule (PASS / FAIL):")
     for rule in sorted(by_rule):
         c = by_rule[rule]
-        print("  %-5s %5d %5d %5d" % (rule, c["PASS"], c["FAIL"], c["NOGOLDEN"]))
-    return cases, schemas, results
+        print("  %-5s %5d %5d" % (rule, c["PASS"], c["FAIL"]))
+    print("digests that no engine run proved: %d of %d" % corpus_digest.unproved(cases))
 
 
 # -- unit checks ---------------------------------------------------------------------------------------------------
 
-@contextlib.contextmanager
-def family_conversions():
-    """The conversion table without the refuse entries that the read-CAST measurement wrote, and the seed entry where such
-    a refusal replaced one (a pair of two types without parameters, date to datetime). The unit checks of the rounds
-    before it test the lowerings of the family entries, which the other types of each family still take (int into
-    varchar(6); the measured exact pair is int into varchar(5)); the shipped table and its refusals are tested by the
-    corpus"""
-    from tsql_translator import tsql_convert
-    saved = dict(tsql_convert.CONVERSIONS)
-    seed = {c.key: c for c in tsql_convert.seed_conversions()}
-    table = {}
-    for key, entry in saved.items():
-        if entry.recipe == tsql_convert.RECIPE_REFUSE and not entry.validation:
-            if key in seed:
-                table[key] = seed[key]
-        else:
-            table[key] = entry
-    tsql_convert.install(table)
-    try:
-        yield
-    finally:
-        tsql_convert.install(saved)
-
-
-def legacy_unit_checks(tsql, tsql_schema, tr, fixture_ora, schemas):
-    """The unit checks of the rule groups (``family_conversions``)."""
-    review_checks(tsql, tr, fixture_ora, schemas)
-    lane_checks(tsql, tr, schemas)
-    reported_checks(tsql, tr, schemas)
-    decision_table_checks(tsql, tr, schemas)
-    chain_checks(tsql, tr, schemas)
-    value_form_checks(tsql, tr, schemas)
-    h_checks(tsql, tr, schemas)
-    funcs_review_checks(tsql, tr)
-    funcs_class_checks(tsql, tr)
-    funcs_derived_checks(tsql, tr, schemas)
-    dml_review_checks(tsql, tsql_schema, schemas)
-    dml_class_checks(tsql, tsql_schema, schemas)
-    dml_input_checks(tsql, tsql_schema, schemas)
-    k_checks(tsql, tr, schemas)
-    core_checks(tsql, tr, schemas)
-    write_review_checks(tsql, schemas)
-    build_review_checks(tsql, schemas)
-    union_type_checks(tsql, schemas)
-
-
-def unit_checks(tsql, tsql_schema, schemas, cases, serial):
-    Context, Options = tsql.Context, tsql.Options
+@functools.lru_cache(maxsize=None)
+def unit_arguments():
+    """{parameter name: value} of the functions of ``UNIT_CHECKS``."""
+    from tsql_translator import tsql
+    from tsql_translator import tsql_schema
+    schemas = load_schemas(tsql_schema)
     fixture_ora = schemas[("fixture", "select", "oracle")]
     fixture_pg = schemas[("fixture", "select", "postgres")]
 
@@ -287,10 +250,21 @@ def unit_checks(tsql, tsql_schema, schemas, cases, serial):
         schema = schema if schema is not None else (fixture_ora if target == "oracle" else fixture_pg)
         doc = getattr(schema, "document", None)
         if "profile" not in options and doc and tsql_schema.has_odoo_flags(doc):
-            options["profile"] = "odoo"  # the checks of the Odoo rules
-        return tsql.translate(text, Context(target, mode, schema, Options(**options)))
+            options["profile"] = "odoo"
+        return tsql.translate(text, tsql.Context(target, mode, schema, tsql.Options(**options)))
+    return {"tsql": tsql, "tsql_schema": tsql_schema, "tr": tr, "fixture_ora": fixture_ora, "schemas": schemas}
 
-    # API shape
+
+def run_unit(unit):
+    """Run one function of ``UNIT_CHECKS`` with the arguments that its parameters name; one that records nothing is a
+    FAIL."""
+    arguments, before = unit_arguments(), len(recorded)
+    unit(**{name: arguments[name] for name in inspect.signature(unit).parameters})
+    if len(recorded) == before:
+        check("%s records a check" % unit.__name__, False)
+
+
+def api_checks(tsql, tr):
     check("API Options fields (icu_collations of T03/T04, charset of L04, profile of the Odoo rules, session_utc of "
           "W08)",
           [f.name for f in dataclasses.fields(tsql.Options)]
@@ -312,7 +286,9 @@ def unit_checks(tsql, tsql_schema, schemas, cases, serial):
     check("API keyword and source keyword", result.keyword == "SELECT" and result.source_keyword == "SELECT",
           (result.keyword, result.source_keyword))
 
-    # pre-pass (P2)
+
+def prepass_checks(tr):
+    """GO lines, money literals, UPDATE TOP and compound assignments before the parse."""
     result = tr("SELECT 'a\nGO\nb $1.50' AS s, N'x -- y' AS t FROM customers WHERE customer_id = 1 -- GO\n")
     check("pre-pass: GO and $ inside a string and a comment are untouched",
           result.ok and "a\nGO\nb $1.50" in (result.sql or ""), result.refusal or result.sql)
@@ -332,88 +308,120 @@ def unit_checks(tsql, tsql_schema, schemas, cases, serial):
     check("pre-pass: compound assignment keeps the precedence (B11)",
           result.ok and re.search(r"QTY_ON_HAND\s*\+\s*\(\s*2 \* 3\s*\)", result.sql or ""), result.refusal or result.sql)
 
-    # V01 items 1-7
+
+def variable_checks(tr):
+    """The conversion of a declared value and the forms of a variable assignment, in Read and in Write."""
     result = tr("DECLARE @i INT = 2.7; SELECT customer_id FROM customers WHERE customer_id = @i")
-    check("V01 item 2: int truncates toward zero", result.ok and re.search(r"= 2\b", result.sql or ""), result.sql)
+    check("V01: int truncates toward zero", result.ok and re.search(r"= 2\b", result.sql or ""), result.sql)
     result = tr("DECLARE @d DECIMAL(5,2) = 1.005; SELECT customer_id FROM customers WHERE credit_limit = @d")
-    check("V01 item 2: decimal rounds half away from zero", result.ok and "1.01" in (result.sql or ""), result.sql)
+    check("V01: decimal rounds half away from zero", result.ok and "1.01" in (result.sql or ""), result.sql)
     result = tr("DECLARE @s VARCHAR(3) = 'C00123'; SELECT customer_id FROM customers WHERE code = @s")
-    check("V01 item 2: varchar(n) cuts to n characters", result.ok and "'C00'" in (result.sql or ""), result.sql)
+    check("V01: varchar(n) cuts to n characters", result.ok and "'C00'" in (result.sql or ""), result.sql)
     result = tr("DECLARE @d DATE = '2024-02-29'; SELECT cal_date FROM calendar WHERE cal_date = @d")
-    check("V01 item 2: a date variable is a typed literal", result.ok and "DATE '2024-02-29'" in (result.sql or ""),
+    check("V01: a date variable is a typed literal", result.ok and "DATE '2024-02-29'" in (result.sql or ""),
           result.sql)
     result = tr("DECLARE @b BIT = 5; SELECT customer_id FROM customers WHERE is_active = @b")
-    check("V01 item 2: bit n <> 0 is 1", result.ok and re.search(r"= 1\b", result.sql or ""), result.sql)
+    check("V01: bit n <> 0 is 1", result.ok and re.search(r"= 1\b", result.sql or ""), result.sql)
     result = tr("DECLARE @v INT; SELECT customer_id FROM customers WHERE customer_id = @v")
-    check("V01 item 1: DECLARE without a value is a typed NULL", result.ok and "NULL" in (result.sql or ""),
+    check("V01: DECLARE without a value is a typed NULL", result.ok and "NULL" in (result.sql or ""),
           result.sql)
     result = tr("DECLARE @n INT; SET @n = (SELECT COUNT(*) FROM orders); SELECT @n AS n")
-    check("V01 item 3: SET @v = (subquery) in Read is the scalar subquery",
+    check("V01: SET @v = (subquery) in Read is the scalar subquery",
           result.ok and "COUNT(*)" in (result.sql or ""), result.refusal or result.sql)
     result = tr("DECLARE @n INT; SET @n = (SELECT COUNT(*) FROM orders); UPDATE products SET qty_on_hand = @n "
                 "WHERE product_id = 1", mode="write")
-    check("V01 item 6: a variable from a query in Write is refused (R06)",
+    check("V01: a variable from a query in Write is refused (R06)",
           not result.ok and result.refusal.id == "R06", result.refusal)
     result = tr("DECLARE @c VARCHAR(20); SELECT @c = code FROM customers WHERE city = 'Ipoh'; SELECT @c AS c")
-    check("V01 item 4: SELECT @v = col without ORDER BY, aggregate or unique key is refused (R06)",
+    check("V01: SELECT @v = col without ORDER BY, aggregate or unique key is refused (R06)",
           not result.ok and result.refusal.id == "R06", result.refusal)
     result = tr("DECLARE @c VARCHAR(20); SELECT @c = code FROM customers WHERE customer_id <= 3 ORDER BY customer_id; "
                 "SELECT @c AS c")
-    check("V01 item 4: SELECT @v = .. ORDER BY keeps the last row (order reversed, one row)",
+    check("V01: SELECT @v = .. ORDER BY keeps the last row (order reversed, one row)",
           result.ok and "DESC" in (result.sql or "").upper(), result.refusal or result.sql)
     result = tr("DECLARE @m MONEY; SELECT @m = MAX(credit_limit) FROM customers; SELECT @m AS m")
-    check("V01 item 4: SELECT @v = aggregate is one scalar subquery", result.ok and "MAX(" in (result.sql or ""),
+    check("V01: SELECT @v = aggregate is one scalar subquery", result.ok and "MAX(" in (result.sql or ""),
           result.refusal or result.sql)
     result = tr("DECLARE @n INT = 3; SELECT TOP (@n) customer_id FROM customers ORDER BY customer_id",
                 target="postgres")
-    check("V01 item 5: a variable in TOP", result.ok and re.search(r"LIMIT 3\b|FETCH FIRST 3 ROWS", result.sql or ""),
+    check("V01: a variable in TOP", result.ok and re.search(r"LIMIT 3\b|FETCH FIRST 3 ROWS", result.sql or ""),
           result.sql)
     result = tr("SELECT customer_id FROM customers WHERE code = @nope")
-    check("V01 item 7: an undeclared variable is R49", not result.ok and result.refusal.id == "R49", result.refusal)
+    check("V01: an undeclared variable is R49", not result.ok and result.refusal.id == "R49", result.refusal)
     result = tr("DECLARE @n INT = 5; UPDATE products SET qty_on_hand = @n WHERE product_id = 5", mode="write")
-    check("V01 in Write: DECLARE of a constant is inlined (C5)", result.ok and re.search(r"= 5\b", result.sql or ""),
+    check("V01 in Write: DECLARE of a constant is inlined", result.ok and re.search(r"= 5\b", result.sql or ""),
           result.refusal or result.sql)
-    with family_conversions():
-        legacy_unit_checks(tsql, tsql_schema, tr, fixture_ora, schemas)
 
-    # determinism
-    sample = [c for c in cases if c["category"] != "schemas"][:150]
-    same = True
-    for case in sample:
-        for target in TARGETS:
-            schema = schemas.get(("fixture", case["category"], target))
-            a = tsql.translate(case["tsql"], Context(target, case["mode"], schema, Options()))
-            b = tsql.translate(case["tsql"], Context(target, case["mode"], schema, Options()))
-            if (a.sql, a.rules, a.refusal and a.refusal.id) != (b.sql, b.rules, b.refusal and b.refusal.id):
-                same = False
-                check("determinism %s %s" % (case["id"], target), False, (a.sql, b.sql))
-    check("determinism: two translations of %d cases are equal" % len(sample), same)
 
-    # thread safety
-    work = [(case, target) for case in cases for target in TARGETS
-            if (case["id"], target) in serial][:1200]
-    outcome = {}
-    lock = threading.Lock()
+def sample_pairs():
+    """[(case, target)]: at most SAMPLE_SIZE cases of each category and mode, spread over the category."""
+    groups = collections.defaultdict(list)
+    for case in load_corpus(CATEGORIES):
+        groups[(case["category"], case["mode"])].append(case)
+    out = []
+    for group in groups.values():
+        size = min(SAMPLE_SIZE, len(group))
+        out.extend((case, target) for case in (group[i * len(group) // size] for i in range(size))
+                   for target in TARGETS if not case["expect"][target].get("skip"))
+    return out
 
-    def worker(items):
-        for case, target in items:
-            result = translate_case(tsql, schemas, case, target, frozenset())
-            with lock:
-                outcome[(case["id"], target, threading.get_ident())] = (
-                    result.ok, result.sql, result.refusal.id if result.refusal else None)
 
-    # Each thread starts at another place of the list, so that the same cases run at the same time in other orders.
-    threads = [threading.Thread(target=worker, args=(work[i * len(work) // 8:] + work[:i * len(work) // 8],))
-               for i in range(8)]
+def _outcome(tsql, schemas, case, target):
+    result = translate_case(tsql, schemas, case, target, frozenset())
+    return result.ok, result.sql, result.rules, result.refusal and result.refusal.id
+
+
+def determinism_check(tsql, schemas):
+    """A second translation of a statement gives the same SQL, rules and refusal."""
+    pairs = sample_pairs()
+    differ = ["%s %s" % (case["id"], target) for case, target in pairs
+              if _outcome(tsql, schemas, case, target) != _outcome(tsql, schemas, case, target)]
+    check("determinism: two translations of each of %d cases and targets, from every category and mode, are equal"
+          % len(pairs), pairs and not differ, differ[:5])
+
+
+def thread_check(tsql, schemas):
+    """Each thread translates the same sample and starts at another place of it, so that the same cases run at the
+    same time in other orders. A worker that raises, or that gives fewer results, is a FAIL."""
+    pairs = sample_pairs()
+    serial = {(case["id"], target): _outcome(tsql, schemas, case, target) for case, target in pairs}
+    found, errors = {}, []
+
+    def worker(number):
+        start = number * len(pairs) // THREADS
+        try:
+            for case, target in pairs[start:] + pairs[:start]:
+                found[(number, case["id"], target)] = _outcome(tsql, schemas, case, target)
+        except Exception:
+            errors.append(traceback.format_exc()[-300:])
+    threads = [threading.Thread(target=worker, args=(number,)) for number in range(THREADS)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    diff = [key for key, value in outcome.items() if value != serial[(key[0], key[1])]]
-    check("thread safety: 8 threads translate %d cases with the serial results" % len(work), not diff,
-          diff[:5])
+    differ = [key for key, value in found.items() if value != serial[key[1:]]]
+    check("thread safety: %d threads translate %d cases and targets, from every category and mode, with the serial "
+          "results" % (THREADS, len(pairs)), pairs and not differ and not errors and len(found) == THREADS * len(pairs),
+          errors[:2] or differ[:5] or "%d results" % len(found))
 
-    # a Write without a catalogue is refused (R19)
+
+def median_check(tsql, schemas):
+    """The median time of every MEDIAN_STEP-th case of the whole corpus, on both targets."""
+    times = []
+    for case in load_corpus(CATEGORIES)[::MEDIAN_STEP]:
+        for target in TARGETS:
+            if not case["expect"][target].get("skip"):
+                started = time.perf_counter()
+                translate_case(tsql, schemas, case, target, frozenset())
+                times.append((time.perf_counter() - started) * 1000)
+    median = statistics.median(times)
+    name = "A corpus median time under %.0f ms" % MEDIAN_LIMIT_MS
+    check(name, time_limits.within(name, median, MEDIAN_LIMIT_MS), "%.2f ms" % median)
+
+
+def write_catalogue_check(tsql, tsql_schema):
+    """A Write needs the catalogue: R19 without it."""
+    Context, Options = tsql.Context, tsql.Options
     result = tsql.translate("UPDATE res_partner SET name = 'x' WHERE id = 1", Context("postgres", "write", None, Options()))
     check("PostgreSQL Write without a catalogue is refused (R19)", not result.ok and result.refusal.id == "R19"
           and result.schema_state == "missing", result.refusal)
@@ -425,9 +433,9 @@ def unit_checks(tsql, tsql_schema, schemas, cases, serial):
                             Context("postgres", "write", pg_first, Options()))
     check("PostgreSQL Write with the catalogue translates", result.ok and result.schema_state == "loaded", result.refusal)
 
+
 def select_assign_checks(tsql, tr, schemas):
-    """G2 (matrix B2, tables B1) and G6 (tables F1): SELECT @x = .. FROM .. with other variables."""
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
+    """SELECT @x = .. FROM .. with other variables."""
     for target in TARGETS:
         for text, want in (
                 ("DECLARE @id int = 1001; DECLARE @cust int; SELECT TOP 1 @cust = customer_id FROM orders WHERE "
@@ -447,26 +455,17 @@ def select_assign_checks(tsql, tr, schemas):
         result = tr("DECLARE @a int, @b int; SELECT TOP 1 @a = product_id, @b = qty_on_hand FROM products ORDER BY "
                     "NEWID(); SELECT @a AS a, @b AS b FROM orders WHERE order_id = 1001", target=target)
         check("two variables from a random row are refused on %s" % target,
-              not result.ok and result.refusal.id == "R25" and "same row" in result.refusal.message, result.refusal)
+              refused(result, "same row"), result.refusal)
         result = tr("DECLARE @a int, @b int; SELECT TOP 1 @a = product_id, @b = qty_on_hand FROM products ORDER BY "
                     "qty_on_hand, product_id; SELECT @a AS a, @b AS b FROM orders WHERE order_id = 1001", target=target)
         check("two variables from an ordered row translate on %s" % target, result.ok, result.refusal)
 
 
-VALUE_FORM_UNITS.append(select_assign_checks)
-
-
 def lane_checks(tsql, tr, schemas):
     """Reported inputs: each check failed before its fix.
-    The SQL Server results in the names were measured on SQL Server 2022 CU26 of the probe; the engine proof of each
-    item is in the corpus (tools/tsql_finish_cases.json)."""
+    The SQL Server results in the names were measured on SQL Server 2022 CU26; the engine proof of each
+    item is in the corpus."""
     from tsql_translator import tsql_dialects
-
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
-    def refused(result, rid):
-        return not result.ok and result.refusal.id == rid
 
     # a bare ORDER BY name binds to the select-list alias before a column (N02)
     for target, want in (("oracle", 'ORDER BY "Credit_Limit" DESC'), ("postgres", 'ORDER BY "Credit_Limit" DESC')):
@@ -477,7 +476,7 @@ def lane_checks(tsql, tr, schemas):
     check("an Oracle ORDER BY expression reads the column (qualified), not the alias",
           result.ok and "ORDER BY CUSTOMERS.CREDIT_LIMIT + 0" in sql_of(result), result.refusal or result.sql)
     result = tr("SELECT code AS name, name FROM customers ORDER BY name")
-    check("an ORDER BY name of two outputs is R49 (SQL Server Msg 209)", refused(result, "R49"),
+    check("an ORDER BY name of two outputs is R49 (SQL Server Msg 209)", refused(result, rule="R49"),
           result.refusal or result.sql)
 
     # an unqualified reference to a CTE or derived-table column uses the defining spelling (N02)
@@ -505,7 +504,7 @@ def lane_checks(tsql, tr, schemas):
         check("%s (%s)" % (label, "W01" if w01 else "exact: no W01"), result.ok and want in
               sql_of(result) and ("W01" in {n.id for n in result.warnings}) == w01, result.refusal or result.sql)
     result = tr("SELECT customer_id FROM customers WHERE SUBSTRING(code, 1, 2) = ''")
-    check("another expression compared with '' is R25", refused(result, "R25"), result.refusal or result.sql)
+    check("another expression compared with '' is R25", refused(result), result.refusal or result.sql)
     result = tr("SELECT customer_id FROM (SELECT customer_id, LTRIM(code) AS t FROM customers) d WHERE t = ''")
     check("a derived column compared with '' shows the W01 text of the row difference",
           result.ok and any(n.id == "W01" and "not a stored column" in n.text for n in result.warnings),
@@ -520,16 +519,16 @@ def lane_checks(tsql, tr, schemas):
           result.ok and "CASE WHEN 1 = 0 THEN 5 ELSE 7 END" in sql_of(result), result.refusal or result.sql)
     for text in ("SELECT TOP 0 @v = 5", "SELECT @v = 5 HAVING 1 = 0"):
         result = tr("DECLARE @v INT = 7; %s; SELECT order_id FROM orders WHERE order_id = @v" % text)
-        check("%s without FROM is R25" % text, refused(result, "R25"), result.refusal or result.sql)
+        check("%s without FROM is R25" % text, refused(result), result.refusal or result.sql)
     result = tr("DECLARE @v INT = 7; SELECT @v = 5 WHERE 1 = 0; DELETE FROM orders WHERE order_id = @v", mode="write")
-    check("in Write a conditional SELECT assignment is R06", refused(result, "R06"),
+    check("in Write a conditional SELECT assignment is R06", refused(result, rule="R06"),
           result.refusal or result.sql)
 
-    # B02 drops only its spec list; options that stop SQL Server from running or committing are refused
+    # B02 drops only its own list; options that stop SQL Server from running or committing are refused
     for option in ("NOEXEC ON", "PARSEONLY ON", "FMTONLY ON", "SHOWPLAN_XML ON", "IMPLICIT_TRANSACTIONS ON",
                    "ANSI_DEFAULTS ON", "ANSI_WARNINGS OFF", "STATISTICS IO ON"):
         result = tr("SET %s; UPDATE orders SET status = 'x' WHERE order_id = 1" % option, mode="write")
-        check("SET %s before a write is R24" % option, refused(result, "R24"), result.refusal or result.sql)
+        check("SET %s before a write is R24" % option, refused(result, rule="R24"), result.refusal or result.sql)
     result = tr("SET NOEXEC OFF; SET ANSI_PADDING ON; SET NOCOUNT ON; UPDATE orders SET status = 'x' WHERE "
                 "order_id = 1", mode="write")
     check("the defaults (NOEXEC OFF, ANSI_PADDING ON) and NOCOUNT are dropped",
@@ -537,6 +536,8 @@ def lane_checks(tsql, tr, schemas):
 
     # statements on separate lines without semicolons (B12)
     from tsql_translator import tsql_base
+    from tsql_translator import tsql_batch
+    from tsql_translator import tsql_rules
     rc = tsql_base.RuleContext("oracle", "read", tsql.Options(), None, frozenset())
     for text, want, label in (
             ("DECLARE @x INT = 3\nSELECT 1 AS a FROM t WHERE b = @x", 1, "DECLARE, then SELECT on the next line"),
@@ -553,11 +554,11 @@ def lane_checks(tsql, tr, schemas):
             ("BEGIN TRAN\nUPDATE t SET a = 1\nCOMMIT", 2, "BEGIN TRAN, UPDATE, COMMIT"),
             ("UPDATE t SET a = 1\nSET @x = 2\nSELECT @x AS x", 2, "a SET after the SET of an UPDATE")):
         tokens = tsql_dialects.TsqlX().tokenize(text)
-        got = tsql.statement_splits(tokens, rc)
+        got = tsql_batch.statement_splits(tokens, rc)
         check("%s gives %d split(s)" % (label, want), len(got) == want, (got, text))
     result = tr("DECLARE @x INT = 1 SELECT customer_id FROM customers WHERE customer_id = @x")
     check("a new statement on the same line without ; is R25 'end each statement with ;'",
-          refused(result, "R25") and "end each statement with ;" in result.refusal.message, result.refusal or result.sql)
+          refused(result, "end each statement with ;"), result.refusal or result.sql)
 
     # a node that a rule makes keeps the spelling that the rule made (a fake rule at P9 and at P11)
     from tsql_translator import tsql_base
@@ -566,12 +567,8 @@ def lane_checks(tsql, tr, schemas):
         return tsql_base.exp.column("ROWNUM") if node.name.lower() == "customer_id" else None
     fake = tsql_base.Rule("ZZ9", rownum, nodes=(tsql_base.exp.Column,), targets=("oracle",))
     for step in ("P9_RULES", "P11_RULES"):
-        saved = getattr(tsql, step)
-        try:
-            setattr(tsql, step, [fake] + list(saved))
+        with helpers.patched(step, [fake] + list(getattr(tsql_rules, step)), check=check):
             result = tr("SELECT customer_id FROM customers")
-        finally:
-            setattr(tsql, step, saved)
         check("a rule at %s that makes ROWNUM gets ROWNUM, not \"ROWNUM\"" % step.split("_")[0],
               result.ok and "SELECT ROWNUM FROM" in sql_of(result), result.refusal or result.sql)
 
@@ -579,7 +576,7 @@ def lane_checks(tsql, tr, schemas):
     for target in ("oracle", "postgres"):
         result = tr("SELECT customer_id INTO newtab FROM customers UNION SELECT customer_id FROM customers",
                     target=target)
-        check("Read refuses SELECT INTO in a UNION branch on %s (R48)" % target, refused(result, "R48"),
+        check("Read refuses SELECT INTO in a UNION branch on %s (R48)" % target, refused(result, rule="R48"),
               result.refusal or result.sql)
 
     # V01 converts a date variable to its declared type (SQL Server 2022 values in the labels). The check asks for
@@ -599,7 +596,7 @@ def lane_checks(tsql, tr, schemas):
                   result.ok and want in sql_of(result) and raw not in sql_of(result), result.refusal or result.sql)
     for decl, rid in (("datetime = '2024-01-31 10:00:00.1234'", "R50"), ("date = '2024-01-02 24:00'", "R50")):
         result = tr("DECLARE @d %s; SELECT dt FROM calendar WHERE dt = @d" % decl)
-        check("DECLARE @d %s is %s, never the raw text" % (decl, rid), refused(result, rid),
+        check("DECLARE @d %s is %s, never the raw text" % (decl, rid), refused(result, rule=rid),
               result.refusal or result.sql)
 
     # B08 inside the B11 expression; R19 exempts only $action
@@ -607,7 +604,7 @@ def lane_checks(tsql, tr, schemas):
     check("price += $5 is price + (5) (B08 inside B11)", result.ok and "$" not in sql_of(result)
           and re.search(r"UNIT_PRICE \+ \( *5 *\)", sql_of(result)), result.refusal or result.sql)
     result = tr("UPDATE products SET unit_price = $abc WHERE product_id = 1", mode="write")
-    check("a $name column in Write is R19 (SQL Server Msg 126)", refused(result, "R19"),
+    check("a $name column in Write is R19 (SQL Server Msg 126)", refused(result, rule="R19"),
           result.refusal or result.sql)
 
     # V01 integer conversion as SQL Server (blanks, range, truncation toward zero)
@@ -622,7 +619,7 @@ def lane_checks(tsql, tr, schemas):
     for decl in ("int = '12 3'", "int = '12.5'", "tinyint = 300", "tinyint = -1", "smallint = '32768'",
                  "int = 2147483648"):
         result = tr("DECLARE @i %s; SELECT order_id FROM orders WHERE order_id = @i" % decl)
-        check("DECLARE @i %s is R25 (SQL Server raises an error)" % decl, refused(result, "R25"),
+        check("DECLARE @i %s is R25 (SQL Server raises an error)" % decl, refused(result),
               result.refusal or result.sql)
 
     # F10: TOP .. PERCENT is never dropped (refused unless the query rule Q02 changed it; Q02 is switched off here so
@@ -631,8 +628,8 @@ def lane_checks(tsql, tr, schemas):
         result = tsql.translate("SELECT TOP (2) PERCENT order_id FROM orders ORDER BY order_id",
                                 tsql.Context(target, "read", schemas[("fixture", "select", target)], tsql.Options()),
                                 _disabled=frozenset({"Q02"}))
-        check("F10: TOP (2) PERCENT without Q02 is R25 on %s, never FETCH FIRST 2 ROWS" % target,
-              refused(result, "R25") and "PERCENT" in result.refusal.message, result.refusal or result.sql)
+        check("TOP (2) PERCENT without Q02 is R25 on %s, never FETCH FIRST 2 ROWS" % target,
+              refused(result, "PERCENT"), result.refusal or result.sql)
 
     # F11: more than 4 distinct database links in one statement are refused (OPEN_LINKS = 4: ORA-02020)
     subset = schemas[("oracle_subset", "schemas", "oracle")]
@@ -642,7 +639,7 @@ def lane_checks(tsql, tr, schemas):
     for count in (4, 5):
         result = tr("SELECT COUNT(*) AS n FROM " + " JOIN ".join(joins[:count]), schema=subset)
         check("F11: %d links in one statement %s" % (count, "translate" if count == 4 else "are R25"),
-              result.ok if count == 4 else (refused(result, "R25") and "ORA-02020" in result.refusal.message),
+              result.ok if count == 4 else refused(result, "ORA-02020"),
               result.refusal or result.sql)
 
     # F12: N'..' on a database that is not Unicode: dropped when every character fits, else kept with W28
@@ -673,21 +670,23 @@ def lane_checks(tsql, tr, schemas):
                             ("SELECT 1 AS a FROM t\nSELECT 2 AS b FROM t", "R01", 2)):
         result = tr(text)
         check("%s gives %s at line %d with a column" % (text.split(chr(10))[-1][:24], rid, line),
-              refused(result, rid) and result.refusal.line == line and result.refusal.col is not None,
+              refused(result, rule=rid) and result.refusal.line == line and result.refusal.col is not None,
               result.refusal or result.sql)
 
 
 def value_checks(tsql, tr, schemas):
-    """The V01 value forms: G1 (AVG of an integer value), G3 (a guard names its value once; a value of
-    too many parts is refused early), G4 (NUMBER and numeric without precision are decimals), G5 (LEN, CHARINDEX,
-    DATEDIFF, POWER) and the type of an expression over a V01 value (matrix F-a: @m / 100 with @m money)."""
+    """The V01 value forms: AVG of an integer value, a guard that names its value once (a value of too many
+    parts is refused early), NUMBER and numeric without precision as decimals, LEN, CHARINDEX, DATEDIFF, POWER, and
+    the type of an expression over a V01 value (@m / 100 with @m money)."""
     from tsql_translator import tsql_schema
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
     for target in TARGETS:
         upper = (lambda text: text.upper()) if target == "oracle" else (lambda text: text)
         # an AVG of an integer is truncated once, before the expression around it (AVG(qty) * 2 is 4 on SQL Server,
-        # TRUNC(AVG(qty) * 2) would be 5): one TRUNC, of the AVG alone (X03 of P2 writes it; V01 G1 adds none)
-        one_trunc = lambda sql: sql.upper().count("TRUNC(") == sql.upper().count("TRUNC(AVG(QTY))") >= 1  # noqa: E731
+        # TRUNC(AVG(qty) * 2) would be 5): one TRUNC, of the AVG alone (X03 writes it; V01 adds none), on
+        # PostgreSQL the DIV of SUM and COUNT and no TRUNC
+        average = "TRUNC(AVG(QTY))" if target == "oracle" else "DIV(SUM(QTY), COUNT(QTY))"
+        one_trunc = lambda sql: average in sql.upper() and sql.upper().count("TRUNC(") == (  # noqa: E731
+            sql.upper().count(average) if target == "oracle" else 0)
         for text, want in (
                 ("DECLARE @i int = (SELECT AVG(qty) * 2 FROM order_lines WHERE order_id = 1007)", one_trunc),
                 ("DECLARE @t tinyint = (SELECT AVG(qty) FROM order_lines WHERE order_id = 1012)", "BETWEEN 0 AND 255"),
@@ -720,7 +719,7 @@ def value_checks(tsql, tr, schemas):
         result = tr("DECLARE @s smallint = (SELECT TOP 1 qty_on_hand FROM products ORDER BY NEWID()); SELECT @s AS s "
                     "FROM orders WHERE order_id = 1001", target=target)
         check("a random value under the guard is still refused on %s" % target,
-              not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+              refused(result), result.refusal or result.sql)
         decls = ["DECLARE @a0 int = (SELECT MAX(qty) FROM order_lines);", "DECLARE @a1 int = @a0 + 1;"]
         decls += ["DECLARE @a%d int = @a%d + @a%d;" % (i, i - 1, i - 2) for i in range(2, 40)]
         started = time.perf_counter()
@@ -739,7 +738,7 @@ def value_checks(tsql, tr, schemas):
             result = tr(text + "; SELECT @d AS d FROM orders WHERE order_id = 1001".replace(
                 "@d", "@m" if "@m" in text else "@d"), target=target)
             check("%s .. %s on %s" % (text[:60], "translates" if ok else "is R25 (a float)", target),
-                  result.ok if ok else (not result.ok and result.refusal.id == "R25"), result.refusal or result.sql)
+                  result.ok if ok else refused(result), result.refusal or result.sql)
     # a catalogue column without precision (Oracle NUMBER, PostgreSQL numeric) is an exact decimal; a binary
     # float column (BINARY_DOUBLE, double precision) keeps the float_round refusal
     ora = tsql_schema.build({"kind": "oracle", "home": "HOME", "account": "APP", "links": {}, "synonyms": [],
@@ -762,11 +761,8 @@ def value_checks(tsql, tr, schemas):
                             target=target, schema=schema)
                 check("%s into %s from a %s column %s on %s" % (
                     "SUM", declared, column, "translates" if ok else "is R25 (float_round)", target),
-                      result.ok if ok else (not result.ok and "float" in result.refusal.message),
+                      result.ok if ok else refused(result, "float"),
                       result.refusal or result.sql)
-
-
-VALUE_FORM_UNITS.append(value_checks)
 
 
 def decision_table_checks(tsql, tr, schemas):
@@ -774,14 +770,8 @@ def decision_table_checks(tsql, tr, schemas):
     before its fix; the engine proof of every table row is the generated matrix (tools/tsql_matrix_cases.py, ids
     matrix_*), with a SQL Server 2022 reference."""
 
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
-    def refused(result, rid):
-        return not result.ok and result.refusal.id == rid
-
     both = ("oracle", "postgres")
-    # NEW-1: an explicit NULL (and a variable without a value) is a NULL of the target type (CAST(NULL AS ..), on
+    # an explicit NULL (and a variable without a value) is a NULL of the target type (CAST(NULL AS ..), on
     # Oracle TO_BINARY_DOUBLE(NULL) for float), never TRUNC(NULL) or SUBSTR(NULL). The check asks for the type family
     # and not for its spelling: Oracle writes int as NUMBER(10), tinyint as NUMBER(5) and VARCHAR2(n CHAR), and the
     # date rules of rule group T3 may wrap the typed NULL (CAST(CAST(NULL AS DATE) AS TIMESTAMP(7)))
@@ -804,10 +794,10 @@ def decision_table_checks(tsql, tr, schemas):
                 ("DECLARE @f varchar(10) = NULL; SELECT order_id FROM orders WHERE (@f IS NULL OR @f = '' OR "
                  "status = @f)", r"CAST\(NULL AS VARCHAR2?\(10( CHAR)?\)\) IS NULL OR .*CAST\(NULL AS VARCHAR")):
             result = tr(text, target=target)
-            check("NEW-1: %s gives %s on %s" % (text.split(";")[0], want, target),
+            check("typed NULL of a variable: %s gives %s on %s" % (text.split(";")[0], want, target),
                   result.ok and re.search(want, sql_of(result), re.I) and "TRUNC(NULL" not in sql_of(result).upper()
                   and "SUBSTR(NULL" not in sql_of(result).upper(), result.refusal or result.sql)
-    # NEW-3 / B1: decimal, money and bit from a query; smalldatetime, time and a datetime2 value into datetime refused
+    # decimal, money and bit from a query; smalldatetime, time and a datetime2 value into datetime refused
     for target in both:
         num = "NUMBER" if target == "oracle" else "DECIMAL"
         for text, want in (
@@ -822,7 +812,7 @@ def decision_table_checks(tsql, tr, schemas):
                 ("DECLARE @i int = (SELECT MAX(total_amount) FROM orders); SELECT @i AS i FROM orders",
                  "CAST(ROUND(")):
             result = tr(text, target=target)
-            check("NEW-3: %s gives %s on %s" % (text.split(";")[0], want, target),
+            check("variable from a query: %s gives %s on %s" % (text.split(";")[0], want, target),
                   result.ok and want.lower() in sql_of(result).lower() and "MONEY" not in sql_of(result),
                   result.refusal or result.sql)
         for text in ("DECLARE @s smalldatetime = (SELECT MAX(order_date) FROM orders); SELECT @s AS s FROM orders",
@@ -836,8 +826,8 @@ def decision_table_checks(tsql, tr, schemas):
                      "DECLARE @g uniqueidentifier = NEWID(); SELECT @g AS g FROM orders"):
             result = tr(text, target=target)
             check("V01: %s is R25 on %s" % (text.split(";")[0], target),
-                  refused(result, "R25") and result.refusal.line is not None, result.refusal or result.sql)
-    # F1 / NEW-4: (n)varchar(max) from a query keeps the value (no CAST AS VARCHAR(MAX), no CAST of the query); the
+                  refused(result) and result.refusal.line is not None, result.refusal or result.sql)
+    # (n)varchar(max) from a query keeps the value (no CAST AS VARCHAR(MAX), no CAST of the query); the
     # query itself is the text rules'
     for target in both:
         for text in ("DECLARE @s varchar(max) = (SELECT MAX(status) FROM orders); SELECT order_id FROM orders WHERE "
@@ -857,32 +847,33 @@ def decision_table_checks(tsql, tr, schemas):
               result.ok and "SUBSTR" not in sql_of(result).upper()
               and re.search(r"(CAST|TO_CHAR)\(\( SELECT COUNT\(\*\)", sql_of(result), re.I),
               result.refusal or result.sql)
-    # NEW-5: money -> int rounds (SQL Server 2022: CAST($2.5 AS int) = 3); a money variable keeps its family
+    # money -> int rounds (SQL Server 2022: CAST($2.5 AS int) = 3); a money variable keeps its family
     for target in both:
         result = tr("DECLARE @m money = 2.5; DECLARE @i int = @m; SELECT @i AS i FROM orders", target=target)
-        check("NEW-5: a money variable 2.5 into an int is 3 on %s" % target,
+        check("money variable: a money variable 2.5 into an int is 3 on %s" % target,
               result.ok and "SELECT 3 AS" in sql_of(result), result.refusal or result.sql)
         result = tr("DECLARE @i int = $2.5; DECLARE @j int = -$15.5; SELECT @i AS i, @j AS j FROM orders",
                     target=target)
-        check("NEW-5: $2.5 and -$15.5 into an int are 3 and -16 on %s (SQL Server 2022)" % target,
+        check("money variable: $2.5 and -$15.5 into an int are 3 and -16 on %s (SQL Server 2022)" % target,
               result.ok and "SELECT 3 AS" in sql_of(result) and "-16 AS" in sql_of(result), result.refusal or result.sql)
     # float is double precision: an integer value does not divide as an integer on PostgreSQL
     result = tr("DECLARE @f float = 7; SELECT @f / 2 AS h FROM orders", target="postgres")
-    check("V01: a float variable 7 is CAST(7 AS DOUBLE PRECISION) on PostgreSQL",
-          result.ok and "CAST(7 AS DOUBLE PRECISION)" in sql_of(result), result.refusal or result.sql)
+    check("V01: a float variable divides as double precision on PostgreSQL",
+          re.search(r"CAST\(7(\.0)?(E0)? AS DOUBLE PRECISION\)( AS DOUBLE PRECISION\))? / 2 AS h", sql_of(result)),
+          result.refusal or result.sql)
     # a datetime2 value into datetime rounds with all its digits (.00167 s is one 1/300 s tick: .003)
     result = tr("DECLARE @e datetime2 = '2024-01-31 10:00:00.0016700'; DECLARE @d datetime = @e; "
                 "SELECT @d AS d FROM orders")
     check("V01: a datetime2 variable into datetime rounds to .003", result.ok
           and "TIMESTAMP '2024-01-31 10:00:00.003'" in sql_of(result), result.refusal or result.sql)
-    # NEW-2: a simple CASE on a typed column with WHEN '' reads '' as the type's value (0, 1900-01-01) on Oracle too
+    # a simple CASE on a typed column with WHEN '' reads '' as the type's value (0, 1900-01-01) on Oracle too
     for target in both:
         for text, want in (("SELECT order_id, CASE customer_id WHEN '' THEN 'z' ELSE 'o' END AS x FROM orders",
                             "WHEN 0 THEN"),
                            ("SELECT order_id, CASE due_date WHEN '' THEN 'z' ELSE 'o' END AS x FROM orders",
                             "WHEN DATE '1900-01-01' THEN")):
             result = tr(text, target=target)
-            check("NEW-2: %s gives %s on %s" % (text[:48], want, target),
+            check("simple CASE with a blank WHEN: %s gives %s on %s" % (text[:48], want, target),
                   result.ok and want in sql_of(result), result.refusal or result.sql)
     # the optional-filter variants with @f = '' fold as SQL Server reads them ('' IS NULL is FALSE, LEN('') is 0,
     # LTRIM(RTRIM('')) = '' is TRUE)
@@ -917,7 +908,7 @@ def decision_table_checks(tsql, tr, schemas):
     try:
         del tsql_literals.L06_TABLE[("column", "case")]
         result = tr("SELECT order_id, CASE status WHEN '' THEN 'z' ELSE 'o' END AS x FROM orders")
-        check("L06 table: a combination that is not a row is refused (R25)", refused(result, "R25"),
+        check("L06 table: a combination that is not a row is refused (R25)", refused(result),
               result.refusal or result.sql)
     finally:
         tsql_literals.L06_TABLE.clear()
@@ -932,25 +923,26 @@ def decision_table_checks(tsql, tr, schemas):
         result = tr(text, schema=subset, charset="WE8MSWIN1252")
         check("%s gives %s" % (text[:60], want), result.ok and want in sql_of(result)
               and (" N'caf" not in sql_of(result)), result.refusal or result.sql)
-    # NEW-7 and W28: the texts say what happens (ANSI_WARNINGS OFF gives NULL on SQL Server; the statement text goes
+    # W28: the texts say what happens (ANSI_WARNINGS OFF gives NULL on SQL Server; the statement text goes
     # in the database character set)
-    from tsql_translator import tsql_base as base
-    check("NEW-7: the W29 text names the ANSI_WARNINGS OFF difference", "ANSI_WARNINGS OFF" in
+    from tsql_translator import tsql_base
+    from tsql_translator import tsql_variable_values
+    base = tsql_base
+    check("the W29 text names the ANSI_WARNINGS OFF difference", "ANSI_WARNINGS OFF" in
           base.WARNINGS["W29"] and "change no result" not in base.WARNINGS["W29"], base.WARNINGS["W29"])
     check("W28: the W28 text does not claim that the text stays Unicode", "stays Unicode" not in
           base.WARNINGS["W28"] and "database character set" in base.WARNINGS["W28"], base.WARNINGS["W28"])
     # the table: every cell is an action or a refusal, every class has a NULL row, and _v01_decide refuses a
     # combination that is not a row (fail closed)
-    from tsql_translator import tsql_base
-    cells = [(cls, key, cell) for cls, row in tsql.V01_TABLE.items() for key, cell in row.items()]
+    cells = [(cls, key, cell) for cls, row in tsql_variable_values.V01_TABLE.items() for key, cell in row.items()]
     check("V01 table: %d cells, each an action or a refusal" % len(cells),
-          all(isinstance(cell, str) or (isinstance(cell, tuple) and cell[1] in tsql.V01_REASONS)
+          all(isinstance(cell, str) or (isinstance(cell, tuple) and cell[1] in tsql_variable_values.V01_REASONS)
               for _, _, cell in cells))
     check("V01 table: every class has a NULL row", all(("null", "null") in row for row in
-                                                             tsql.V01_TABLE.values()))
+                                                             tsql_variable_values.V01_TABLE.values()))
     rc = tsql_base.RuleContext("oracle", "read", tsql.Options(), None, frozenset())
     try:
-        tsql._v01_decide(tsql.build_type("int"), "value", "no-such-family", rc)
+        tsql_variable_values._v01_decide(tsql_base.build_type("int"), "value", "no-such-family", rc)
         check("V01 table: a combination that is not a row is refused", False, "no refusal")
     except tsql_base.RefuseError as exc:
         check("V01 table: a combination that is not a row is refused", exc.id == "R25", exc.message)
@@ -960,12 +952,6 @@ def chain_checks(tsql, tr, schemas):
     """Each check failed before its fix; the engine proof
     is the generated matrix (tools/tsql_matrix_cases.py: the chain and typed-constant dimensions, ids matrix_*), with a
     SQL Server 2022 reference."""
-
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
-    def refused(result, rid):
-        return not result.ok and result.refusal.id == rid
 
     both = ("oracle", "postgres")
     # a variable that uses an earlier variable from a query: the internal V01 marker never reaches
@@ -1021,7 +1007,7 @@ def chain_checks(tsql, tr, schemas):
                      "SELECT product_id FROM products WHERE 3000000000 = ''"):
             result = tr(text, target=target)
             check("%s .. is R25 (Msg 8114) on %s" % (text[:60], target),
-                  refused(result, "R25") and "8114" in result.refusal.message, result.refusal or result.sql)
+                  refused(result, "8114"), result.refusal or result.sql)
     # D10: money compared with '' is not refused with the decimal text (SQL Server reads '' as money 0); a bit is 0
     # on Oracle, and refused on PostgreSQL with a true text (bit is boolean there)
     result = tr("DECLARE @b bit = 0; SELECT customer_id FROM customers WHERE @b = ''")
@@ -1051,29 +1037,16 @@ def chain_checks(tsql, tr, schemas):
           result.refusal or result.sql)
     # the recorded matrix equals the matrix that the tables generate (ids, T-SQL, expectations), and every
     # KNOWN matrix case pins its rows
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("tsql_matrix_cases", TOOL_DIR / "tools" / "tsql_matrix_cases.py")
-    matrix = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(matrix)
-    from tsql_translator import tsql_literals
-    generated = matrix.all_cases(tsql, tsql_literals)
-    with open(TOOL_DIR / "tools" / "tsql_finish_cases.json", encoding="utf-8") as handle:
-        recorded = {c["id"]: c for c in json.load(handle)["cases"] if c["id"].startswith(matrix.MATRIX_PREFIXES)}
-    drift = []
-    for case in generated:
-        old = recorded.get(case["id"])
-        if old is not None:
-            case["mssql_result"] = old.get("mssql_result") or case.get("mssql_result")
-            matrix._pin_empty_as_null(case)
-        if old is None or (old["tsql"], old["expect"]) != (case["tsql"], case["expect"]):
-            drift.append(case["id"])
+    matrix = helpers.tool("tsql_matrix_cases")
+    corpus_cases = helpers.tool("corpus_cases")
+    owner = corpus_cases.OWNERS["matrix"]
+    generated, _ = corpus_cases.build(owner, matrix.all_cases())
+    recorded = corpus_cases.recorded_cases(owner)
+    drift = [c["id"] for c in generated if c != recorded.get(c["id"])]
     drift += sorted(set(recorded) - {c["id"] for c in generated})
     check("the recorded matrix (%d cases) equals the generated one (chains %d, typed constants %d)" % (
-        len(recorded), sum(1 for c in generated if c["id"].startswith("matrix_v01_chain_")),
-        sum(1 for c in generated if c["id"].startswith("matrix_l06_typed_"))), not drift, drift[:10])
-    check("every matrix case has a SQL Server reference",
-          all(c.get("mssql_result") is not None for c in recorded.values()),
-          [i for i, c in recorded.items() if c.get("mssql_result") is None][:10])
+        len(recorded), sum(1 for c in generated if c["id"].startswith("query/matrix_v01_chain_")),
+        sum(1 for c in generated if c["id"].startswith("query/matrix_l06_typed_"))), not drift, drift[:10])
     unpinned = [i for i, c in recorded.items() for t in both
                 if c["expect"][t].get("known") and "known_rows" not in c["expect"][t]]
     check("every KNOWN matrix case pins its rows", not unpinned, unpinned)
@@ -1091,7 +1064,7 @@ def chain_checks(tsql, tr, schemas):
         result = tr("DECLARE @d decimal(5,2) = (SELECT rating FROM products WHERE product_id = 5); SELECT @d AS d "
                     "FROM orders", target=target)
         check("a float value into decimal is R25 on %s" % target,
-              refused(result, "R25") and "binary value of a float" in result.refusal.message,
+              refused(result, "binary value of a float"),
               result.refusal or result.sql)
         for text in ("DECLARE @a decimal(10,2) = (SELECT AVG(unit_price) FROM products); SELECT @a AS a FROM orders",
                      "DECLARE @m money = (SELECT MIN(total_amount) / 3.0 FROM orders); SELECT @m AS m FROM orders"):
@@ -1103,9 +1076,10 @@ def chain_checks(tsql, tr, schemas):
         # (on Oracle the int range guard names the value once, in an inline view: ROUND(v01_g1.v01_x, 0);
         # rule group T2 truncates the AVG of money to its scale: TRUNC(AVG(TOTAL_AMOUNT), 4))
         check("AVG of money into int rounds (money) on %s" % target,
-              result.ok and re.search(r"ROUND\(\( SELECT (TRUNC\()?AVG\(|ROUND\(V01_G\d+\.V01_X, 0\)",
-                                      sql_of(result).upper())
-              and sql_of(result).upper().count("AVG(TOTAL_AMOUNT") == 1, result.refusal or result.sql)
+              result.ok and re.search(r"ROUND\( ?\( SELECT (TRUNC\(AVG|DIV\(SUM|CASE WHEN SUM)\(|"
+                                      r"ROUND\(V01_G\d+\.V01_X, 0\)", sql_of(result).upper())
+              and sql_of(result).upper().count("AVG(TOTAL_AMOUNT" if target == "oracle" else "COUNT(TOTAL_AMOUNT") == 1,
+              result.refusal or result.sql)
         # money and smallmoney values get the range guard (NUMBER(19, 4) holds values above the money limit)
         result = tr("DECLARE @m smallmoney = (SELECT unit_price * 0.24 FROM products WHERE product_id = 9); "
                     "SELECT @m AS m FROM orders", target=target)
@@ -1123,7 +1097,7 @@ def chain_checks(tsql, tr, schemas):
     result = tr("DECLARE @b bigint = (SELECT unit_price * 100000000000 FROM products WHERE product_id = 9); SELECT @b AS "
                 "b FROM orders")
     check("a bigint from a decimal value whose range can leave bigint gets the range guard on Oracle (a "
-          "decimal(12,2) column cannot leave it and gets none: K8)",
+          "decimal(12,2) column cannot leave it and gets none)",
           result.ok and "BETWEEN -9223372036854775808 AND 9223372036854775807" in sql_of(result),
           result.refusal or result.sql)
     # a bit from a text as SQL Server reads it ('1', ' 0 ', '-1', '' and 'true ' are values; '1.5' is Msg 245)
@@ -1136,7 +1110,7 @@ def chain_checks(tsql, tr, schemas):
               result.refusal or result.sql)
         result = tr("DECLARE @a bit = '1.5'; SELECT @a AS a FROM orders", target=target)
         check("bit from '1.5' is R25 with Msg 245 on %s" % target,
-              refused(result, "R25") and "Msg 245" in result.refusal.message, result.refusal or result.sql)
+              refused(result, "Msg 245"), result.refusal or result.sql)
     # an N'..' value of an nvarchar or nchar variable stays N'..', so L04 decides it as it decides the literal:
     # W28 and the N kept for a character that the character set (or a link) cannot store, nchar_keep, the NCHAR
     # partner rule; a varchar variable holds varchar text (no N)
@@ -1178,7 +1152,7 @@ def chain_checks(tsql, tr, schemas):
                      "SELECT @b AS a, @b AS b FROM orders"):
             result = tr(text, target=target)
             check("%s .. is R25 on %s" % (text[:60], target),
-                  refused(result, "R25") and "random" in result.refusal.message, result.refusal or result.sql)
+                  refused(result, "random"), result.refusal or result.sql)
         result = tr("DECLARE @a int = (SELECT TOP 1 product_id FROM products ORDER BY NEWID()); SELECT COUNT(*) AS n "
                     "FROM products WHERE product_id = @a", target=target)
         check("a random subquery used once keeps one scalar subquery on %s" % target,
@@ -1195,7 +1169,7 @@ CHAIN_MAX_MS = 100.0
 
 
 def value_form_checks(tsql, tr, schemas):
-    """The V01 value forms G1 to G9. The engine proof is the generated matrix (tools/tsql_matrix_cases.py), with a
+    """The V01 value forms. The engine proof is the generated matrix (tools/tsql_matrix_cases.py), with a
     SQL Server 2022 reference."""
     sys.path.insert(0, str(TOOL_DIR / "tools"))
     import tsql_matrix_cases as matrix
@@ -1239,18 +1213,15 @@ def value_form_checks(tsql, tr, schemas):
             check("a %s chain of 2 to 8 links stays under %d bytes and %d ms per translation on %s, and "
                   "each guard view has its fence (sizes %s)" % (kind, CHAIN_MAX_BYTES, CHAIN_MAX_MS, target, sizes),
                   not problems, problems)
-    for unit in VALUE_FORM_UNITS:
-        unit(tsql, tr, schemas)
 
 
 def h_checks(tsql, tr, schemas):
-    """H1 to H10. The engine proof is the generated matrix
+    """More V01 value forms. The engine proof is the generated matrix
     (tools/tsql_matrix_cases.py, ids matrix_*), the type lane of check_tsql_engines.py and the V01 fuzzer
     (tools/tsql_v01_fuzz.py)."""
     sys.path.insert(0, str(TOOL_DIR / "tools"))
     import tsql_matrix_cases as matrix
     schema = {t: schemas[("fixture", "query", t)] for t in TARGETS}
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
     row = " SELECT @a AS a, @b AS b FROM orders WHERE order_id = 1001"
     for target in TARGETS:
         up = (lambda text: text.upper()) if target == "oracle" else (lambda text: text)
@@ -1288,8 +1259,8 @@ def h_checks(tsql, tr, schemas):
             # the property is the order of the reads; X03 of P2 puts its int SUM guard around SUM(qty)
             # (5 + CASE WHEN SUM(qty) BETWEEN .. THEN SUM(qty) ..)
             found = up(want) in sql_of(result) or (want == "5 + SUM(qty)" and re.search(
-                r"\b5 \+ CASE WHEN SUM\(qty\) BETWEEN -2147483648 AND 2147483647 THEN SUM\(qty\)", sql_of(result),
-                re.I) is not None)
+                r"\b5 \+ CASE WHEN SUM\(qty\) BETWEEN -2147483648 AND 2147483647 THEN (CAST\()?SUM\(qty\)",
+                sql_of(result), re.I) is not None)
             check("%s .. reads left to right (%s) on %s" % (text[:70], want, target),
                   result.ok and found, result.refusal or result.sql)
         # the last row of an order with ties: two variables would read two rows; one variable reads one of them
@@ -1326,8 +1297,9 @@ def h_checks(tsql, tr, schemas):
                      "order_id = 1007 ORDER BY line_no); SELECT @i AS i FROM orders WHERE order_id = 1001")
         # the property: TRUNC around the window, never inside it (TRUNC(AVG(qty)) OVER is not SQL); the int SUM guard of
         # X03 (P2) may name SUM(qty) OVER (..) as well
-        check("a window AVG into int is TRUNC(AVG(qty) OVER (..)) on %s" % target,
-              result.ok and up("TRUNC(AVG(qty) OVER (") in sql_of(result)
+        average = up("TRUNC(AVG(qty) OVER (") if target == "oracle" else "DIV(SUM(qty) OVER ("
+        check("a window AVG into int is truncated around the window on %s" % target,
+              result.ok and average in sql_of(result)
               and re.search(r"TRUNC\(\s*AVG\(qty\)\s*\)\s*OVER", sql_of(result), re.I) is None,
               result.refusal or result.sql)
         # POWER of an integer first argument is truncated in every class; a decimal first argument is not (P2)
@@ -1350,13 +1322,14 @@ def h_checks(tsql, tr, schemas):
                        "AVG(MONTH(due_date)) FROM orders WHERE order_id < 1004",
                        "AVG(ASCII(sku)) FROM products WHERE product_id IN (5, 6, 8)"):
             result = run("DECLARE @i int = (SELECT %s); SELECT @i AS i FROM orders WHERE order_id = 1001" % source)
+            average = r"TRUNC\(\s*AVG\(" if target == "oracle" else r"\bDIV\(\s*SUM\("
             check("SELECT %s .. into int truncates the AVG on %s" % (source[:40], target),
-                  result.ok and re.search(r"TRUNC\(\s*AVG\(", sql_of(result), re.I) is not None
+                  result.ok and re.search(average, sql_of(result), re.I) is not None
                   and re.search(r"TRUNC\(\s*TRUNC\(", sql_of(result), re.I) is None, result.refusal or result.sql)
         # a random WHERE of a SELECT assignment without FROM
         result = run("DECLARE @a int = 0, @b int = 0; SELECT @a = 1, @b = 2 WHERE RAND() > 0.5;" + row)
         check("SELECT @a = 1, @b = 2 WHERE RAND() > 0.5 is R25 (random) on %s" % target,
-              not result.ok and result.refusal.id == "R25" and "random" in result.refusal.message,
+              refused(result, "random"),
               result.refusal or result.sql)
         # TRY_CAST and TRY_CONVERT of a blank text: NULL where CAST raises, the CAST fold elsewhere
         result = run("SELECT TRY_CAST('' AS decimal(10,2)) AS d, TRY_CONVERT(numeric(5,1), '  ') AS e, TRY_CAST('' AS "
@@ -1364,12 +1337,12 @@ def h_checks(tsql, tr, schemas):
         check("TRY_CAST and TRY_CONVERT of '' are NULL (decimal), 0 (int) and 1900-01-01 (date) on %s"
               % target, result.ok and sql_of(result).count("CAST(NULL AS") == 2 and "0 AS" in sql_of(result)
               and "1900-01-01" in sql_of(result), result.refusal or result.sql)
-        # H10: a variable from a query in GROUP BY: refused on Oracle (ORA-22818), translated on PostgreSQL
+        # a variable from a query in GROUP BY: refused on Oracle (ORA-22818), translated on PostgreSQL
         result = run("DECLARE @k tinyint = (SELECT MIN(qty) FROM order_lines WHERE order_id = 1007); SELECT "
                      "MIN(order_id) AS o FROM order_lines WHERE order_id < 1008 GROUP BY order_id + @k ORDER BY o")
-        check("H10: a query variable in GROUP BY is %s on %s" % (
+        check("a query variable in GROUP BY is %s on %s" % (
             "R25 (ORA-22818)" if target == "oracle" else "translated", target),
-              (not result.ok and result.refusal.id == "R25" and "ORA-22818" in result.refusal.message)
+              refused(result, "ORA-22818")
               if target == "oracle" else result.ok, result.refusal or result.sql)
         # the value of a money variable in constant arithmetic stays money (an integer variable rounds it)
         result = run("DECLARE @h money = 12.3456; DECLARE @v int = @h * 2; SELECT @v AS v FROM orders WHERE order_id = "
@@ -1419,10 +1392,9 @@ def h_checks(tsql, tr, schemas):
 
 
 def k_checks(tsql, tr, schemas):
-    """K1 to K11. The engine proof is the matrix (matrix_* of
+    """V01 values in expressions and clauses. The engine proof is the matrix (matrix_* of
     tools/tsql_matrix_cases.py) and the fuzzer with head-derived seeds (tools/tsql_v01_fuzz.py --gate)."""
     schema = {t: schemas[("fixture", "query", t)] for t in TARGETS}
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
     row = " FROM orders WHERE order_id = 1001"
     for target in TARGETS:
         up = (lambda text: text.upper()) if target == "oracle" else (lambda text: text)
@@ -1444,7 +1416,7 @@ def k_checks(tsql, tr, schemas):
             check("%s .. keeps the parentheses of the value on %s" % (text[:60], target),
                   result.ok and up(bad) not in sql_of(result) and up(good) in sql_of(result),
                   result.refusal or result.sql)
-        # a / over the TRUNC of G1 is an integer division (TRUNC typed int; a CAST to INT on PostgreSQL)
+        # a / over the TRUNC of an AVG is an integer division (TRUNC typed int; a CAST to INT on PostgreSQL)
         for source in ("AVG(DISTINCT qty) / 2 FROM order_lines WHERE order_id = 1006",
                        "TOP 1 AVG(qty) OVER (PARTITION BY order_id) / 2 FROM order_lines WHERE order_id = 1006 ORDER "
                        "BY line_no", "POWER(qty, 1) / 2 FROM order_lines WHERE order_id = 1007 AND line_no = 1"):
@@ -1481,7 +1453,7 @@ def k_checks(tsql, tr, schemas):
                           ("DECLARE @f float = 5; SELECT @f % 2 AS u" + row, "Msg 402")):
             result = run(text)
             check("%s .. is R25 (%s) on %s" % (text[:50], why, target),
-                  not result.ok and result.refusal.id == "R25" and why in result.refusal.message,
+                  refused(result, why),
                   result.refusal or result.sql)
         # the same target twice: a later read takes the latest value to its left
         result = run("DECLARE @a int = 0, @b int = 0, @c int = 0; SELECT @a = 1, @b = @a, @a = 5, @c = @a; SELECT @a "
@@ -1498,7 +1470,7 @@ def k_checks(tsql, tr, schemas):
             result = run("DECLARE @k int = %s, @n int = 5; SELECT TOP (@k) @n = order_id FROM orders ORDER BY "
                          "order_id; SELECT @n AS n" % k + row)
             check("SELECT TOP (@k) @n = .. with @k = %s is R25 (Msg %s) on %s" % (k, msg, target),
-                  not result.ok and "Msg %s" % msg in result.refusal.message, result.refusal or result.sql)
+                  refused(result, "Msg %s" % msg), result.refusal or result.sql)
         # ORDER BY a position orders by that item
         result = run("DECLARE @n int = 0; SELECT TOP 3 @n = order_id FROM orders ORDER BY 1; SELECT @n AS n" + row)
         check("ORDER BY 1 of a SELECT assignment orders by the item on %s" % target,
@@ -1517,16 +1489,16 @@ def k_checks(tsql, tr, schemas):
             result = run(text)
             check("%s .. is R06 on %s" % (text[50:110], target),
                   not result.ok and result.refusal.id == "R06", result.refusal or result.sql)
-        # K10: an unread target of a SELECT assignment gets W30 also when another target is read
+        # an unread target of a SELECT assignment gets W30 also when another target is read
         result = run("DECLARE @a int, @b tinyint; SELECT @a = product_id, @b = qty_on_hand FROM products WHERE "
                      "product_id = 12; SELECT @a AS a" + row)
-        check("K10: the unread target @b gets W30 on %s" % target,
+        check("the unread target @b gets W30 on %s" % target,
               result.ok and any(n.id == "W30" and "@b" in n.text for n in result.warnings),
               (result.refusal, [n.text for n in result.warnings]))
-        # K11: YEAR is int (a tinyint variable gets the range guard)
+        # YEAR is int (a tinyint variable gets the range guard)
         result = run("DECLARE @v tinyint = (SELECT YEAR(order_date) FROM orders WHERE order_id = 1003); SELECT @v AS v"
                      + row)
-        check("K11: YEAR(..) into tinyint gets the range guard on %s" % target,
+        check("YEAR(..) into tinyint gets the range guard on %s" % target,
               result.ok and "BETWEEN 0 AND 255" in sql_of(result), result.refusal or result.sql)
         # the classes of the fuzzer with head-derived seeds: SQL Server errors that the targets did not raise
         for text, rid, why in (
@@ -1546,11 +1518,10 @@ def k_checks(tsql, tr, schemas):
 
 
 def core_checks(tsql, tr, schemas):
-    """The group core: C1 (the write target of an unqualified UPDATE or DELETE) and C2 (& ^ | at the
-    level of binary + -). The engine proof is the matrix_* cases of tools/tsql_matrix_cases.py."""
+    """The write target of an unqualified UPDATE or DELETE, and & ^ | at the
+    level of binary + -. The engine proof is the matrix_* cases of tools/tsql_matrix_cases.py."""
     import sqlglot
     from tsql_translator import tsql_dialects
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
     # the parser of the translator reads + - & ^ | << >> at one level, left to right (SQL Server operator
     # precedence, level 3), with the SQL Server grouping written out as parentheses
     for text, top, inner in (("a & b + c", "Add", "BitwiseAnd"),
@@ -1570,7 +1541,7 @@ def core_checks(tsql, tr, schemas):
         oracle = target == "oracle"
         for text, want in (
                 ("SELECT 12 & 7 + 2 AS v", r"BITAND\(12, 7\) \)? ?\+ 2" if oracle else r"\( ?\(? ?12 & 7 \)? ?\)? ?\+ 2"),
-                ("SELECT 6 | 1 + 1 AS v", r"ELSE \( \( 6 \+ 1 - BITAND\(6, 1\) \) \) \+ 1 END AS" if oracle
+                ("SELECT 6 | 1 + 1 AS v", r"ELSE \( \( -1 - BITAND\(-1 - 6, -1 - 1\) \) \) \+ 1 END AS" if oracle
                  else r"6 \| 1 \)? ?\)? ?\+ 1"),
                 ("DECLARE @v int = 5; SET @v = @v | 1 + 1; SELECT @v AS v FROM orders WHERE order_id = 1001",
                  r"\) \)? ?\+ 1" if oracle else r"5 \| 1 \)? ?\)? ?\+ 1")):
@@ -1580,7 +1551,7 @@ def core_checks(tsql, tr, schemas):
         for text in ("SELECT 1 << 2 + 1 AS v", "SELECT qty >> 1 AS v FROM order_lines"):
             result = tr(text, target=target, schema=query[target])
             check("%s is refused (R25: SQL Server shifts within the bit width) on %s" % (text, target),
-                  not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+                  refused(result), result.refusal or result.sql)
         # a subquery, a CTE body or a join inside a subquery is another scope
         table = "M_TARGET" if oracle else "m_target"
         for text, verb in (
@@ -1612,7 +1583,7 @@ def core_checks(tsql, tr, schemas):
                           ("SELECT *", "Msg 263"), ("SELECT DISTINCT *", "Msg 263")):
             result = tr(text, target=target, schema=query[target])
             check("core form: %s is refused (R25, SQL Server %s) on %s" % (text[:50], msg, target),
-                  not result.ok and result.refusal.id == "R25" and msg in result.refusal.message,
+                  refused(result, msg),
                   result.refusal or result.sql)
         for text in ("DECLARE @a int = 2; SELECT TOP 2 product_id, COUNT(*) OVER (ORDER BY @a) AS n FROM products "
                      "ORDER BY product_id", "SELECT 1 AS a WHERE EXISTS (SELECT *)"):
@@ -1640,25 +1611,31 @@ def write_review_checks(tsql, schemas):
     one rank map of the int types (a second map 0..3 replaced the map 1..4, and smallint read as tinyint: ISNULL
     (t_ti, t_si) of t_si 256 is Msg 220 on SQL Server, the targets returned 256). The union type of rows or
     branches is the higher concrete type of the family (smallint UNION ALL int is int in both orders, date UNION ALL
-    datetime is datetime). C1: SQL Server converts a written value on assignment, after the query, so a UNION,
+    datetime is datetime). SQL Server converts a written value on assignment, after the query, so a UNION,
     INTERSECT, EXCEPT, DISTINCT, TOP or ORDER BY of the source compares the source values: the source gets the
     boundary SELECT wb_.w1_ .. FROM (<query>) AS wb_ (w1_ ..), and the conversion point converts the wb_ columns (10
-    UNION 20 into varchar(1) is two '*' rows; two date texts are merged as texts, then read with SET DATEFORMAT). C2:
-    a * / t.* of a written row is written out before the values meet their columns, a * of unknown columns is refused.
-    a random written value that a conversion form would name more than once (the X05 range guard, the Oracle bit
-    CASE of X15, the float text of X09) is refused, as V01 K13 refuses it for a variable; one evaluation (a plain
-    cast, a MERGE USING column, the C1 boundary) translates. One typing call is linear in the size of the
+    UNION 20 into varchar(1) is two '*' rows; two date texts are merged as texts, then read with SET DATEFORMAT).
+    A * / t.* of a written row is written out before the values meet their columns, a * of unknown columns is refused.
+    A random written value that a conversion form would name more than once (the X05 range guard, the Oracle bit
+    CASE of X15, the float text of X09) is refused, as V01 refuses it for a variable; one evaluation (a plain
+    cast, a MERGE USING column, the boundary select) translates. One typing call is linear in the size of the
     expression (it was 2^depth), and a 40-term write translates within the one-case limit of the perf gate (300 ms)."""
     dml = {t: schemas[("fixture", "dml", t)] for t in TARGETS}
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
 
     def tr(text, target, mode="write"):
         return tsql.translate(text, tsql.Context(target, mode, dml[target], tsql.Options()))
 
-    expr = (TOOL_DIR / "tsql_translator" / "tsql_expr.py").read_text(encoding="utf-8")
-    check("tsql_expr.py defines INT_RANK once (tinyint 1, smallint 2, int 3, bigint 4)",
-          re.findall(r"(?m)^INT_RANK = .*$", expr) == ["INT_RANK = {T.UTINYINT: 1, T.TINYINT: 1, T.SMALLINT: 2, "
-                                                       "T.INT: 3, T.BIGINT: 4}"], re.findall(r"(?m)^INT_RANK = .*$", expr))
+    import sqlglot
+    from tsql_translator import tsql_dialects
+    from tsql_translator import tsql_nodes
+    from tsql_translator import tsql_types
+    kinds = sqlglot.exp.DataType.Type
+    owners = [name for name in source_index.definitions("INT_RANK")
+              for node in source_index.top_level(source_index.tree_of(name).body) if isinstance(node, ast.Assign)
+              and "INT_RANK" in {target.id for target in node.targets if isinstance(target, ast.Name)}]
+    check("tsql_nodes.py defines INT_RANK once (tinyint 1, smallint 2, int 3, bigint 4)",
+          owners.count("tsql_nodes.py") == 1 and tsql_nodes.INT_RANK == {kinds.UTINYINT: 1, kinds.TINYINT: 1, kinds.SMALLINT: 2,
+                                                      kinds.INT: 3, kinds.BIGINT: 4}, (owners, tsql_nodes.INT_RANK))
     for target in TARGETS:
         for text, mode, low in (("SELECT ISNULL(t_ti, t_si) FROM w_matrix", "read", "0 AND 255"),
                                 ("SELECT LAG(t_ti, 1, t_si) OVER (ORDER BY id) FROM w_matrix", "read", "0 AND 255"),
@@ -1771,25 +1748,29 @@ def write_review_checks(tsql, schemas):
                      "INSERT INTO w_bag (t_vc40) SELECT * FROM OPENJSON('[1]')"):
             result = tr(text, target)
             check("%s (the columns of * are unknown) is refused (R25) on %s" % (text, target),
-                  not result.ok and result.refusal.id == "R25" and "instead of *" in result.refusal.message,
+                  refused(result, "instead of *"),
                   result.refusal or result.sql)
     randoms = (
         ("UPDATE w_matrix SET t_ti = RAND() * 1000 WHERE id = 1", TARGETS),
         ("UPDATE w_matrix SET t_ti = (SELECT TOP 1 s_int FROM w_matrix ORDER BY NEWID()) WHERE id = 1", TARGETS),
-        ("INSERT INTO w_matrix (id, t_ti) VALUES (9, RAND() * 100), (10, RAND() * 100)", TARGETS),
-        ("INSERT INTO w_matrix (id, t_ti) SELECT 9, RAND() * 100", TARGETS),
+        ("INSERT INTO w_matrix (id, t_ti) VALUES (9, RAND() * 1000), (10, RAND() * 1000)", TARGETS),
+        ("INSERT INTO w_matrix (id, t_ti) SELECT 9, RAND() * 1000", TARGETS),
         ("MERGE INTO w_matrix AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t_ti = "
-         "RAND() * 100;", TARGETS),
+         "RAND() * 1000;", TARGETS),
         ("INSERT INTO w_matrix (id, t_vc5) VALUES (9, RAND() * 1000)", TARGETS),
-        ("UPDATE w_matrix SET t_si = RAND() * 100 WHERE id = 1", ("oracle",)),
-        ("UPDATE w_matrix SET t_int = RAND() * 1000 WHERE id = 1", ("oracle",)),
+        ("UPDATE w_matrix SET t_si = RAND() * 100000 WHERE id = 1", ("oracle",)),
+        ("UPDATE w_matrix SET t_int = RAND() * 1E10 WHERE id = 1", ("oracle",)),
         ("UPDATE w_matrix SET t_bit = RAND() WHERE id = 1", ("oracle",)),
         ("MERGE INTO w_matrix AS t USING (SELECT id, RAND() * 100 AS v FROM w_matrix WHERE id = 1) AS s ON t.id = s.id "
          "WHEN MATCHED THEN UPDATE SET t_ti = s.v;", ("oracle",)),
         ("INSERT INTO w_bag (t_ti) SELECT DISTINCT RAND() * 100", ("oracle",)),
     )
     once = (
-        ("UPDATE w_matrix SET t_si = RAND() * 100 WHERE id = 1", ("postgres",)),
+        ("INSERT INTO w_matrix (id, t_ti) SELECT 9, RAND() * 100", TARGETS),
+        ("MERGE INTO w_matrix AS t USING (SELECT 1 AS id) AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t_ti = "
+         "RAND() * 100;", TARGETS),
+        ("UPDATE w_matrix SET t_si = RAND() * 100 WHERE id = 1", TARGETS),
+        ("UPDATE w_matrix SET t_int = RAND() * 1000 WHERE id = 1", TARGETS),
         ("UPDATE w_matrix SET t_bit = RAND() WHERE id = 1", ("postgres",)),
         ("UPDATE w_matrix SET t_flt = RAND() WHERE id = 1", TARGETS),
         ("MERGE INTO w_matrix AS t USING (SELECT id, RAND() * 100 AS v FROM w_matrix WHERE id = 1) AS s ON t.id = s.id "
@@ -1801,8 +1782,7 @@ def write_review_checks(tsql, schemas):
         for target in targets:
             result = tr(text, target)
             check("%s (a random value that its conversion names again) is refused (R25) on %s"
-                  % (text[:80], target), not result.ok and result.refusal.id == "R25" and "random" in
-                  result.refusal.message, result.refusal or result.sql)
+                  % (text[:80], target), refused(result, "random"), result.refusal or result.sql)
     for text, targets in once:
         for target in targets:
             result = tr(text, target)
@@ -1810,17 +1790,7 @@ def write_review_checks(tsql, schemas):
             check("%s names its random value once on %s" % (text[:80], target),
                   result.ok and len(re.findall(r"RANDOM\(\)|DBMS_RANDOM\.VALUE|SYS_GUID\(\)|GEN_RANDOM_UUID\(\)",
                                                sql)) == 1, result.refusal or result.sql)
-    import sqlglot
-    from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
-    counted = [0]
-    original = tsql_expr.sql_type
-
-    def counting(node):
-        counted[0] += 1
-        return original(node)
-    tsql_expr.sql_type = counting
-    try:
+    with helpers.counted("sql_type", check=check) as typed:
         for name, build, sizes in (("int sum", lambda n: " + ".join(["1"] * n), (10, 20, 40)),
                                    ("decimal sum", lambda n: " + ".join(["1.5"] * n), (10, 20, 40)),
                                    ("decimal product", lambda n: " * ".join(["1.5"] * n), (10, 20, 40)),
@@ -1830,13 +1800,11 @@ def write_review_checks(tsql, schemas):
             calls = []
             for n in sizes:
                 node = sqlglot.parse_one("SELECT %s AS v" % build(n), read=tsql_dialects.TsqlX).expressions[0].this
-                counted[0] = 0
-                tsql_expr.sql_type(node)
-                calls.append(counted[0])
+                before = typed.calls
+                tsql_types.sql_type(node)
+                calls.append(typed.calls - before)
             check("one sql_type call of a %s is linear in its size (calls for %s terms: %s)"
                   % (name, sizes, calls), calls[2] <= 8 * sizes[2] and calls[2] <= 2.5 * calls[1], calls)
-    finally:
-        tsql_expr.sql_type = original
     chains = (("UPDATE w_matrix SET t_dec = s_dec%s WHERE id = 1" % (" + 0.5" * 39)),
               ("UPDATE w_matrix SET t_vc40 = s_int%s WHERE id = 1" % (" + 1" * 39)),
               ("INSERT INTO w_matrix (id, t_vc40) SELECT 9, s_dec%s FROM w_matrix WHERE id = 1" % (" * 1.01" * 39)),
@@ -1861,7 +1829,7 @@ def write_review_checks(tsql, schemas):
 
 def build_review_checks(tsql, schemas):
     """Checks of the build. Each check failed before its fix.
-    a wb_ column of the C1 boundary, and a derived column of several branches, has the type of its values with a
+    A wb_ column of the boundary select, and a derived column of several branches, has the type of its values with a
     V01 literal read by the kind of its type (an Oracle time value is its text; SQL Server writes time(7) as
     '13:45:10.0000000', the head wrote '13:45:10'). A random value that a rule names more often than its input is
     refused at that rule, so the one NEXTVAL that M01 writes for four VALUES rows no longer hides the four copies of
@@ -1871,15 +1839,12 @@ def build_review_checks(tsql, schemas):
     ORDER BY names of the first branch are the ones it checks."""
     import sqlglot
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_assign
+    from tsql_translator import tsql_volatile
     dml = {t: schemas[("fixture", "dml", t)] for t in TARGETS}
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
 
     def tr(text, target):
         return tsql.translate(text, tsql.Context(target, "write", dml[target], tsql.Options()))
-
-    def coverage_refusal(result):
-        return not result.ok and result.refusal.id == "R25" and "(write coverage:" in result.refusal.message
 
     time_text = {"oracle": "SUBSTR(%s, 1, 8) || '.' || RPAD(NVL(SUBSTR(%s, 10), '0'), 7, '0')",
                  "postgres": "TO_CHAR(%s, 'HH24:MI:SS.US\"0\"')"}
@@ -1904,18 +1869,17 @@ def build_review_checks(tsql, schemas):
     rows = ("INSERT INTO w_matrix (id, %s) VALUES (NEXT VALUE FOR seq_dml, %s), (NEXT VALUE FOR seq_dml, 1), "
             "(NEXT VALUE FOR seq_dml, 0), (NEXT VALUE FOR seq_dml, 1)")
     for column, value, targets, rule in (("t_ti", "RAND() * 1000", TARGETS, "X05"),
-                                         ("t_int", "RAND() * 1000", ("oracle",), "X05"),
+                                         ("t_int", "RAND() * 1E10", ("oracle",), "X05"),
                                          ("t_bit", "RAND()", ("oracle",), "X15"),
                                          ("t_vc5", "RAND() * 1000", TARGETS, "X09")):
         for target in targets:
             result = tr(rows % (column, value), target)
             check("%s into %s in the first of four VALUES rows of NEXT VALUE FOR is refused at %s "
-                  "(R25) on %s" % (value, column, rule, target), not result.ok and result.refusal.id == "R25"
-                  and "random" in result.refusal.message and ("(%s:" % rule in result.refusal.message
-                                                              or "the lowering of its conversion" in
-                                                              result.refusal.message),
+                  "(R25) on %s" % (value, column, rule, target), refused(result, "random")
+                  and any(cause in result.refusal.message
+                          for cause in ("its translation (a range check", "the translation of its conversion")),
                   result.refusal or result.sql)
-    for column, value, targets in (("t_flt", "RAND()", TARGETS), ("t_int", "RAND() * 1000", ("postgres",))):
+    for column, value, targets in (("t_flt", "RAND()", TARGETS), ("t_int", "RAND() * 1000", TARGETS)):
         for target in targets:
             result = tr(rows % (column, value), target)
             check("%s into %s in four VALUES rows of NEXT VALUE FOR names the random value once on %s"
@@ -1924,7 +1888,7 @@ def build_review_checks(tsql, schemas):
                   result.refusal or result.sql)
     node = sqlglot.parse_one("SELECT RAND(), NEWID(), NEXT VALUE FOR s, RAND()", read=tsql_dialects.TsqlX)
     check("volatile_counts counts the random and the sequence values apart",
-          tsql_expr.volatile_counts(node) == (3, 1), tsql_expr.volatile_counts(node))
+          tsql_volatile.volatile_counts(node) == (3, 1), tsql_volatile.volatile_counts(node))
 
     tops = (
         ("SET DATEFORMAT ymd; INSERT INTO w_matrix (id, t_dtm) SELECT TOP 1 9, '2030-05-01' FROM w_matrix ORDER BY id",
@@ -1955,17 +1919,15 @@ def build_review_checks(tsql, schemas):
         return sqlglot.parse_one(text, read=tsql_dialects.TsqlX)
     for text in ("SELECT 1 AS k, 0.50 AS v UNION ALL SELECT 2, 0.25 UNION ALL SELECT 3, 0.75 ORDER BY v",
                  "SELECT 1 AS k, 0.50 AS v UNION ALL (SELECT 2, 0.25 UNION ALL SELECT 3, 0.75) ORDER BY v"):
-        leaves, merged_rows, named = tsql_expr._coverage_leaves(parsed(text))
+        leaves, merged_rows, named = tsql_assign._coverage_leaves(parsed(text))
         check("the coverage leaves of %s are left first and ORDER BY v names position 2" % text,
               [leaf.expressions[0].sql(dialect="tsql") for leaf in leaves] == ["1 AS k", "2", "3"]
               and not merged_rows and named == {1}, ([leaf.sql(dialect="tsql") for leaf in leaves], named))
-    leaves, merged_rows, named = tsql_expr._coverage_leaves(parsed("SELECT TOP 1 9, '2030-05-01' FROM w_matrix ORDER "
+    leaves, merged_rows, named = tsql_assign._coverage_leaves(parsed("SELECT TOP 1 9, '2030-05-01' FROM w_matrix ORDER "
                                                                    "BY id"))
     check("a TOP alone does not merge the rows for the coverage check", not merged_rows and not named,
           (merged_rows, named))
-    boundary = tsql_expr._write_boundary
-    tsql_expr._write_boundary = lambda insert, rc: False
-    try:
+    with helpers.patched("_write_boundary", lambda insert, rc: False, check=check):
         for text in ("INSERT INTO w_matrix (id, t_vc40) SELECT 1 AS k, 0.50 AS v UNION ALL SELECT 2, 0.25 UNION ALL "
                      "SELECT 3, 0.75 ORDER BY v", "INSERT INTO w_bag (t_vc40) SELECT s_dec FROM w_matrix UNION SELECT "
                      "0.50", "INSERT INTO w_bag (t_vc5) SELECT TOP 1 s_int AS k FROM w_matrix ORDER BY k"):
@@ -1973,8 +1935,6 @@ def build_review_checks(tsql, schemas):
                 result = tr(text, target)
                 check("without the boundary, %s .. is refused by the coverage check on %s"
                       % (text[:70], target), coverage_refusal(result), result.refusal or result.sql)
-    finally:
-        tsql_expr._write_boundary = boundary
 
 
 def union_type_checks(tsql, schemas):
@@ -1983,14 +1943,13 @@ def union_type_checks(tsql, schemas):
     (decimal(38,2) UNION decimal(38,1) is decimal(38,1): one row 1.1; 1.5 of decimal(38,1) UNION ALL decimal(38,0) is 2
     in int and 2.000 in decimal; under DATEFORMAT dmy a text next to a date in VALUES rows is the date of the text).
     a bare ORDER BY name keeps its T-SQL binding when Q09 puts the column-list names on the projections (Oracle).
-    a random value copied next to random values that a fold drops is refused. A NULL position of the C1
-    boundary is a bare NULL in the outer select (PostgreSQL types a derived NULL as text). 3a: the final tree
+    a random value copied next to random values that a fold drops is refused. A NULL position of the
+    boundary select is a bare NULL in the outer select (PostgreSQL types a derived NULL as text). 3a: the final tree
     is checked slot by slot. 3c: NEXT VALUE FOR into a narrower int column has its range checked (Oracle) or is
     refused (PostgreSQL tinyint). 3d: a datetime2(7) value into datetime2(6) rounds (.1234567 is .123457). The
     long text chains translate in 300 ms or less."""
     import time
     dml = {t: schemas[("fixture", "dml", t)] for t in TARGETS}
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
 
     def tr(text, target, mode="write"):
         return tsql.translate(text, tsql.Context(target, mode, dml[target], tsql.Options()))
@@ -2057,7 +2016,7 @@ def union_type_checks(tsql, schemas):
         for target in targets:
             result = tr(text, target)
             check("%s .. is refused (a copied random value) on %s" % (text[:70], target),
-                  not result.ok and result.refusal.id == "R25", sql_of(result) or result.refusal.message[:120])
+                  refused(result), sql_of(result) or result.refusal.message[:120])
 
     for text in ("INSERT INTO w_bag (t_si, t_int) SELECT NULL AS a, s_dec AS b FROM w_matrix ORDER BY b",
                  "INSERT INTO w_bag (t_si, t_int) SELECT NULL, s_dec FROM w_matrix ORDER BY 2",
@@ -2085,7 +2044,7 @@ def union_type_checks(tsql, schemas):
                   result.ok and want in sql_of(result), sql_of(result) or result.refusal)
     result = tr("UPDATE w_matrix SET t_ti = NEXT VALUE FOR seq_dml WHERE id = 1", "postgres")
     check("3c: NEXT VALUE FOR into tinyint is refused on postgres (nextval() would be called four times)",
-          not result.ok and result.refusal.id == "R25", sql_of(result))
+          refused(result), sql_of(result))
 
     for text in ("DECLARE @v datetime2(7) = '2024-02-29 13:45:10.1234567'; UPDATE w_matrix SET t_dt2 = @v WHERE id = 1",
                  "UPDATE w_matrix SET t_dt2 = CAST('2024-02-29 13:45:10.1234567' AS datetime2(7)) WHERE id = 1",
@@ -2115,36 +2074,21 @@ def union_type_checks(tsql, schemas):
             name = "%s (%d characters, %s) translates in 300 ms or less on %s (%.0f ms)" % (
                 text[:40], len(text), mode, target, best)
             check(name, result.ok and time_limits.within(name, best, 300), result.refusal)
-    from tsql_translator import tsql_expr
-    typed = tsql_expr.sql_type
-    calls = [0]
-
-    def counted(*args, **kwargs):
-        calls[0] += 1
-        return typed(*args, **kwargs)
     for target in TARGETS:
-        calls[0] = 0
-        tsql_expr.sql_type = counted
-        try:
+        with helpers.counted("sql_type", check=check) as typed:
             tr(chains[0][0], target)
-        finally:
-            tsql_expr.sql_type = typed
         check("one translation of the 80-term text chain makes at most 20000 sql_type calls on %s (%d; the "
-              "rules typed each operand subtree up to three times: 44485)" % (target, calls[0]), calls[0] <= 20000)
+              "rules typed each operand subtree up to three times: 44485)" % (target, typed.calls),
+              typed.calls <= 20000)
 
 
 def reported_checks(tsql, tr, schemas):
     """Each check failed before its fix.
-    The SQL Server results in the names were measured on SQL Server 2022 CU26 of the probe; the engine proof of each
-    item is in the corpus (tools/tsql_finish_cases.json)."""
+    The SQL Server results in the names were measured on SQL Server 2022 CU26; the engine proof of each
+    item is in the corpus."""
     from tsql_translator import tsql_base
+    from tsql_translator import tsql_batch
     from tsql_translator import tsql_dialects
-
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
-    def refused(result, rid):
-        return not result.ok and result.refusal.id == rid
 
     def no_q03(text, target):
         return tsql.translate(text, tsql.Context(target, "read", schemas[("fixture", "select", target)],
@@ -2154,8 +2098,8 @@ def reported_checks(tsql, tr, schemas):
 
     def splits(text):
         try:
-            return tsql.statement_splits(tsql_dialects.TsqlX().tokenize(text), rc)
-        except tsql_base.RefuseError as exc:  # a FAIL line, not a stop of the checks (the negative control of C3)
+            return tsql_batch.statement_splits(tsql_dialects.TsqlX().tokenize(text), rc)
+        except tsql_base.RefuseError as exc:  # a FAIL line, not a stop of the checks (the control of the splits)
             return "refused %s: %s" % (exc.id, exc.message)
 
     # a join hint (INNER MERGE JOIN) and TOP .. WITH TIES (expr) are not the start of a statement (B12)
@@ -2188,7 +2132,7 @@ def reported_checks(tsql, tr, schemas):
     check("INSERT .. VALUES with its row list on the next line gives no split",
           splits("INSERT INTO t VALUES\n(1)") == [], splits("INSERT INTO t VALUES\n(1)"))
     result = tr("INSERT INTO orders DEFAULT VALUES\nSELECT order_id FROM orders", mode="write")
-    check("INSERT .. DEFAULT VALUES then SELECT is two statements (R01)", refused(result, "R01"),
+    check("INSERT .. DEFAULT VALUES then SELECT is two statements (R01)", refused(result, rule="R01"),
           result.refusal or result.sql)
 
     # SET options that change no result are removed in Read with W29 (named); R24 in Write; R24 names the option
@@ -2206,14 +2150,14 @@ def reported_checks(tsql, tr, schemas):
                   result.refusal or (result.sql, note))
         result = tr("SET %s; UPDATE orders SET status = 'x' WHERE order_id = 1" % option, mode="write")
         check("SET %s in Write is R24 that names the option" % option,
-              refused(result, "R24") and option.split()[0].rstrip(",") in result.refusal.message,
+              refused(result, option.split()[0].rstrip(","), "R24"),
               result.refusal or result.sql)
     for option in ("NUMERIC_ROUNDABORT ON", "QUERY_GOVERNOR_COST_LIMIT 5", "FORCEPLAN ON", "CURSOR_CLOSE_ON_COMMIT ON",
                    "NOEXEC ON", "PARSEONLY ON", "FMTONLY ON", "SHOWPLAN_XML ON", "IMPLICIT_TRANSACTIONS ON",
                    "ANSI_DEFAULTS ON", "FOO ON", "DATEFORMAT xyz"):
         result = tr("SET %s; SELECT order_id FROM orders WHERE order_id = 1" % option)
         check("SET %s in Read is R24 that names the option, with a line and a column" % option,
-              refused(result, "R24") and option.split()[0] in result.refusal.message and result.refusal.line == 1
+              refused(result, option.split()[0], "R24") and result.refusal.line == 1
               and result.refusal.col is not None, result.refusal or result.sql)
 
     # V01 converts every value to the declared type: a subquery, a SELECT assignment and another variable too
@@ -2238,7 +2182,7 @@ def reported_checks(tsql, tr, schemas):
         # an exact argument, with the float exit guard on Oracle
         int_cast = r"AS (INT|NUMBER\(10\))\)"
         for decl, want in (("INT = (SELECT AVG(unit_price) FROM products)",
-                            r"CAST\(TRUNC\(\( SELECT (TRUNC\()?AVG\(" if target == "postgres"
+                            r"CAST\(TRUNC\( ?\( SELECT DIV\(SUM\(" if target == "postgres"
                             else r"CAST\(TRUNC\(v01_g1\.v01_x\) " + int_cast),
                            ("INT = SQRT(15)", r"CAST\(TRUNC\(.*SQRT\((TO_BINARY_DOUBLE\(15\)|CAST\(15 AS DOUBLE "
                             r"PRECISION\))\).*\) " + int_cast),
@@ -2273,7 +2217,7 @@ def reported_checks(tsql, tr, schemas):
                  "VARCHAR(5) = (SELECT customer_id FROM customers WHERE customer_id = 1)"):
         result = tr("DECLARE @v %s; SELECT @v AS v FROM orders WHERE order_id = 1001" % decl)
         check("DECLARE @v %s is R25 (SQL Server converts that type with its own rules)" % decl,
-              refused(result, "R25") and "a variable of type" in result.refusal.message,
+              refused(result, "a variable of type"),
               result.refusal or result.sql)
 
     # '' never gives a silent difference (SQL Server 2022 results in the labels)
@@ -2289,7 +2233,6 @@ def reported_checks(tsql, tr, schemas):
                            ("SELECT order_id FROM orders WHERE 'PAID' <> ''", "WHERE 1 = 1"),
                            ("SELECT order_id FROM orders WHERE '   ' <> N''", "WHERE 1 = 0"),
                            ("SELECT order_id FROM orders WHERE '' < 'a'", "WHERE 1 = 1"),
-                           ("SELECT order_id FROM orders WHERE CHAR(9) + 'x' < ''", None),
                            # a number constant is in its typed row: the blank text is its 0
                            ("SELECT order_id FROM orders WHERE 0 = '  ' AND 5 > ''", "WHERE 0 = 0 AND 5 > 0"),
                            ("DECLARE @f VARCHAR(5) = ''; SELECT order_id FROM orders WHERE @f IN ('', 'ALL')",
@@ -2299,10 +2242,12 @@ def reported_checks(tsql, tr, schemas):
                            ("DECLARE @f VARCHAR(5) = 'ALL'; SELECT order_id FROM orders WHERE @f IN ('', 'ALL')",
                             "'ALL' IN ('ALL')")):
             result = tr(text, target=target)
-            if want is None:  # a text of a control character: not a constant text, so not folded
-                continue
             check("%s gives %s on %s (no W01)" % (text.split("WHERE ")[-1], want, target),
                   result.ok and want in sql_of(result) and not w01(result), result.refusal or result.sql)
+        result = tr("SELECT order_id FROM orders WHERE CHAR(9) + 'x' < ''", target=target)
+        check("CHAR(9) + 'x' < '' is no constant comparison: R25 on Oracle, the RPAD form on PostgreSQL (%s)" % target,
+              refused(result, "stores '' as NULL") if target == "oracle" else "WHERE CHR(9) || 'x' COLLATE \"C\" < RPAD("
+              in sql_of(result), result.refusal or result.sql)
         result = tr("DECLARE @f VARCHAR(10); SELECT order_id FROM orders WHERE (@f IS NULL OR @f = '' OR "
                     "status = @f)", target=target)
         check("an unset variable compared with '' is UNKNOWN on both engines: kept, not refused, no W01 "
@@ -2316,7 +2261,7 @@ def reported_checks(tsql, tr, schemas):
                      "SELECT product_id FROM products WHERE unit_price = ''"):
             result = tr(text, target=target)
             check("%s is R25 on %s (SQL Server Msg 8114)" % (text.split("WHERE ")[-1], target),
-                  refused(result, "R25"), result.refusal or result.sql)
+                  refused(result), result.refusal or result.sql)
     blank = "( LENGTH(STATUS) > 0 AND RTRIM(STATUS) IS NULL )"
     # the L06 part of each row is pinned; the other part (STATUS IN ('PAID'), STATUS <= 'M') is the text rule's (T02
     # of rule group T4), so the check asks only that it stays a comparison with the same constant
@@ -2344,66 +2289,66 @@ def reported_checks(tsql, tr, schemas):
     for text in ("LEFT(status, 1) = ''", "LEFT(status, 1) IN ('', 'P')", "LEFT(status, 1) > ''",
                  "CAST(customer_id AS VARCHAR(10)) = ''", "COALESCE(status, order_no, '') = ''"):
         result = tr("SELECT order_id FROM orders WHERE " + text)
-        check("%s on Oracle is R25 (another expression compared with '')" % text, refused(result, "R25")
-              and "compared with ''" in result.refusal.message, result.refusal or result.sql)
+        check("%s on Oracle is R25 (another expression compared with '')" % text, refused(result, "compared with ''"),
+              result.refusal or result.sql)
     result = tr("SELECT CASE '' WHEN '' THEN 1 ELSE 0 END AS k FROM orders")
     check("CASE '' WHEN '' (a constant subject) is folded on Oracle",
           result.ok and "CASE WHEN 1 = 1 THEN" in sql_of(result), result.refusal or result.sql)
 
-    # C10: N'..' stays next to an NCHAR / NVARCHAR2 column of the catalogue (ORA-12704 for a VARCHAR2 literal, measured
+    # N'..' stays next to an NCHAR / NVARCHAR2 column of the catalogue (ORA-12704 for a VARCHAR2 literal, measured
     # on XE 18c), and when the user asks (nchar_keep), also for a text that fits the character set
     query_ora = schemas[("fixture", "query", "oracle")]
     for text in ("CASE WHEN id = 1 THEN n ELSE N'-' END", "CASE n WHEN N'x' THEN n ELSE N'-' END",
                  "COALESCE(n, N'-')", "ISNULL(n, N'-')"):
         result = tr("SELECT id, %s AS k FROM blank_vals" % text, schema=query_ora, charset="WE8MSWIN1252")
-        check("C10: %s keeps N'-' next to the NVARCHAR2 column" % text,
+        check("national text: %s keeps N'-' next to the NVARCHAR2 column" % text,
               result.ok and "N'-'" in sql_of(result), result.refusal or result.sql)
     result = tr("SELECT n AS k FROM blank_vals UNION ALL SELECT s FROM blank_vals UNION SELECT N'-' FROM blank_vals",
                 schema=query_ora, charset="WE8MSWIN1252")
-    check("C10: a UNION branch keeps N'-' when a partner is an NVARCHAR2 column", result.ok
+    check("national text: a UNION branch keeps N'-' when a partner is an NVARCHAR2 column", result.ok
           and "N'-'" in sql_of(result), result.refusal or result.sql)
     result = tr("SELECT CASE WHEN id = 1 THEN s ELSE N'-' END AS k FROM blank_vals", schema=query_ora,
                 charset="WE8MSWIN1252")
-    check("C10: next to a VARCHAR2 column the fitting N'-' is still dropped", result.ok
+    check("national text: next to a VARCHAR2 column the fitting N'-' is still dropped", result.ok
           and "N'-'" not in sql_of(result), result.refusal or result.sql)
     for charset in ("AL32UTF8", "WE8MSWIN1252", "unknown"):
         result = tr("SELECT customer_id FROM customers WHERE code = N'abc'", nchar_keep=True, charset=charset)
-        check("C10: the user option nchar_keep keeps the fitting N'abc' on %s" % charset,
+        check("national text: the user option nchar_keep keeps the fitting N'abc' on %s" % charset,
               result.ok and re.search(r"(?<![A-Za-z0-9_$#'])N'abc'", sql_of(result), re.I),
               result.refusal or result.sql)
     result = tr("SELECT customer_id FROM customers WHERE code = N'abc'", target="postgres", nchar_keep=True)
-    check("C10: PostgreSQL drops N also with nchar_keep", result.ok and "N'" not in sql_of(result),
+    check("national text: PostgreSQL drops N also with nchar_keep", result.ok and "N'" not in sql_of(result),
           result.refusal or result.sql)
 
-    # C11: a statement over a database link checks the N text against the link's character set too (LEMIM2 is
+    # a statement over a database link checks the N text against the link's character set too (LEMIM2 is
     # WE8ISO8859P1 on a linked database, the home WE8MSWIN1252, the euro sign not)
     subset = schemas[("oracle_subset", "schemas", "oracle")]
     for text, kept in (("N'\u20ac'", True), ("N'caf\u00e9'", False), ("N'abc'", False)):
         result = tr("SELECT COUNT(*) AS n FROM LEMIM2.ZUTA.TOAD_PLAN_TABLE a WHERE a.STATEMENT_ID = %s" % text,
                     schema=subset, charset="WE8MSWIN1252")
         shown = [n.text for n in result.warnings if n.id == "W28"]
-        check("C11: %s over the link LEMIM2 %s" % (text, "keeps N with W28 that names the link" if kept
+        check("national text over a link: %s over LEMIM2 %s" % (text, "keeps N with W28 that names the link" if kept
                                                           else "drops N"),
               result.ok and ((has_n_literal(result.sql) and shown and "LEMIM2" in shown[0]) if kept
                              else (not has_n_literal(result.sql) and not shown)), result.refusal or result.sql)
     result = tr("SELECT COUNT(*) AS n FROM V_KA_ZA_ZOB_GADI m WHERE m.KAMUM = N'\u20ac'", schema=subset,
                 charset="WE8MSWIN1252")
-    check("C11: a home synonym that reaches the link DEKOD2 counts as a link for N'..'",
+    check("national text over a link: a home synonym that reaches the link DEKOD2 counts as a link for N'..'",
           result.ok and has_n_literal(result.sql) and "DEKOD2" in " ".join(n.text for n in result.warnings),
           result.refusal or result.sql)
 
-    # C12: the link count includes the links that a synonym of the catalogue reaches (OPEN_LINKS = 4)
+    # the link count includes the links that a synonym of the catalogue reaches (OPEN_LINKS = 4)
     joins = ["LEMIM2.ZUTA.TOAD_PLAN_TABLE a", "KAPUK2.NUME.TOAD_PLAN_TABLE b ON b.ID = a.ID",
              "SENUN2.LARE.TOAD_PLAN_TABLE d ON d.ID = a.ID", "GIGOS.FES.TOAD_PLAN_TABLE e ON e.ID = a.ID"]
     for count in (3, 4):
         result = tr("SELECT COUNT(*) AS n FROM %s CROSS JOIN V_KA_ZA_ZOB_GADI m" % " JOIN ".join(joins[:count]),
                     schema=subset)
-        check("C12: %d explicit links and a synonym to DEKOD2 %s" % (count, "translate" if count == 3
+        check("links: %d explicit links and a synonym to DEKOD2 %s" % (count, "translate" if count == 3
                                                                             else "are R25 (5 links)"),
-              result.ok if count == 3 else (refused(result, "R25") and "DEKOD2" in result.refusal.message),
+              result.ok if count == 3 else refused(result, "DEKOD2"),
               result.refusal or result.sql)
 
-    # C13: a binary literal converted to text is the text that SQL Server reads (measured on SQL Server 2022)
+    # a binary literal converted to text is the text that SQL Server reads (measured on SQL Server 2022)
     for target in ("oracle", "postgres"):
         for text, want in (("CAST(0x41 AS varchar(10))", "'A'"), ("CAST(0x4100 AS nvarchar(10))", "'A'"),
                            ("CAST(0x414243 AS varchar(2))", "'AB'"), ("CAST(0x41 AS char(3))", "'A  '"),
@@ -2411,21 +2356,22 @@ def reported_checks(tsql, tr, schemas):
                            ("CONVERT(varchar(10), 0x41, 1)", "'0x41'"), ("CONVERT(varchar(10), 0x41, 2)", "'41'"),
                            ("CONVERT(varchar(10), 0x41)", "'A'"), ("CAST(0x4142 AS varchar(MAX))", "'AB'")):
             result = tr("SELECT %s AS t FROM orders" % text, target=target)
-            check("C13: %s is %s on %s" % (text, want, target),
+            check("binary literal as text: %s is %s on %s" % (text, want, target),
                   result.ok and ("%s AS " % want) in (result.sql or ""), result.refusal or result.sql)
         for text in ("CAST(0x41 AS text)", "CONVERT(varchar(10), 0x41, 3)", "CAST(0x00 AS varchar(3))",
                      "CAST(0x81 AS varchar(1))", "CAST(CAST(0x41 AS varbinary(4)) AS varchar(4))"):
             result = tr("SELECT %s AS t FROM orders" % text, target=target)
-            check("C13: %s is R25 on %s" % (text, target), refused(result, "R25"), result.refusal or result.sql)
+            check("binary literal as text: %s is R25 on %s" % (text, target), refused(result),
+                  result.refusal or result.sql)
 
-    # C14: the W01 text of a column of a table that is not in the schema (W19), and the line and column of the
-    # V01 refusals (R25, R06, R50) and of the B4 R25
+    # the W01 text of a column of a table that is not in the schema (W19), and the line and column of the
+    # V01 refusals (R25, R06, R50)
     result = tr("SELECT a FROM unknown_t WHERE name = ''")
-    check("C14: W01 for a column of a table that is not in the schema says so (not 'not a stored column')",
+    check("W01 of a column of a table that is not in the schema says so (not 'not a stored column')",
           result.ok and any(n.id == "W01" and "not in the schema" in n.text for n in result.warnings)
           and not any("not a stored column" in n.text for n in result.warnings), result.refusal or result.warnings)
     result = tr("SELECT d.t FROM (SELECT LTRIM(code) AS t FROM customers) d WHERE d.t = ''")
-    check("C14: W01 for a derived column still says 'not a stored column'",
+    check("W01 of a derived column still says 'not a stored column'",
           result.ok and any(n.id == "W01" and "not a stored column" in n.text for n in result.warnings),
           result.refusal or result.warnings)
     for text, rid, line, mode in (
@@ -2445,8 +2391,8 @@ def reported_checks(tsql, tr, schemas):
             ("DECLARE @v INT = 7;\nSELECT @v = 5 WHERE 1 = 0; DELETE FROM orders WHERE order_id = @v", "R06", 2,
              "write")):
         result = tr(text, mode=mode)
-        check("C14: %s gives %s at line %d with a column" % (text.split("\n")[-1][:40], rid, line),
-              refused(result, rid) and result.refusal.line == line and result.refusal.col is not None,
+        check("W01 and positions: %s gives %s at line %d with a column" % (text.split("\n")[-1][:40], rid, line),
+              refused(result, rule=rid) and result.refusal.line == line and result.refusal.col is not None,
               result.refusal or result.sql)
 
     # an aggregate or window function in SELECT @v = .. without FROM is refused (SQL Server: COUNT(*) is 1, and 0
@@ -2455,7 +2401,7 @@ def reported_checks(tsql, tr, schemas):
                  "SELECT @v = ROW_NUMBER() OVER (ORDER BY (SELECT 1))"):
         result = tr("DECLARE @v INT = 7; %s; SELECT COUNT(*) AS n, @v AS v FROM orders" % text)
         check("%s without FROM is R25 with a line and a column" % text,
-              refused(result, "R25") and "without FROM" in result.refusal.message and result.refusal.line == 1,
+              refused(result, "without FROM") and result.refusal.line == 1,
               result.refusal or result.sql)
     result = tr("DECLARE @v INT = 7; SELECT @v = (SELECT COUNT(*) FROM orders); SELECT @v AS v FROM customers")
     check("SELECT @v = (SELECT COUNT(*) FROM ..) without FROM is the scalar subquery",
@@ -2472,14 +2418,14 @@ def reported_checks(tsql, tr, schemas):
     for decl in ("datetime2 = '2024-01-31 10:00:00.1234567890'", "date = '2024-01-31 10:00:00.1234567890'",
                  "datetime2(2) = '2024-01-31 10:00:00.1234567890123'"):
         result = tr("DECLARE @d %s; SELECT dt FROM calendar WHERE dt < @d" % decl)
-        check("DECLARE @d %s is R50 (SQL Server Msg 241)" % decl, refused(result, "R50"),
+        check("DECLARE @d %s is R50 (SQL Server Msg 241)" % decl, refused(result, rule="R50"),
               result.refusal or result.sql)
 
     # TOP n WITH TIES is never dropped (refused unless the query rule Q03 changed it; Q03 is off here)
     for target in ("oracle", "postgres"):
         result = no_q03("SELECT TOP 2 WITH TIES order_id FROM orders ORDER BY total_amount", target)
         check("TOP 2 WITH TIES without Q03 is R25 on %s, never FETCH FIRST 2 ROWS ONLY or LIMIT 2 WITH "
-              "TIES" % target, refused(result, "R25") and "WITH TIES" in result.refusal.message,
+              "TIES" % target, refused(result, "WITH TIES"),
               result.refusal or result.sql)
 
 
@@ -2495,94 +2441,89 @@ def float_constant_checks(tsql, tr, schemas):
                   result.refusal or result.sql)
 
 
-VALUE_FORM_UNITS.append(float_constant_checks)
-
-
 def review_checks(tsql, tr, fixture_ora, schemas):
     """Checks that each failed before their fix (the SQL Server
-    results in the names were measured on SQL Server 2022 CU26 of the probe)."""
+    results in the names were measured on SQL Server 2022 CU26)."""
     Context, Options = tsql.Context, tsql.Options
-
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
 
     # 1: the main statement reads the variables and settings of the statements before it only
     result = tr("DECLARE @id INT = 5; DELETE FROM orders WHERE order_id = @id; SET @id = 6", mode="write")
-    check("review 1: SET @v after the main statement does not change it (SQL Server deletes row 5)",
+    check("SET @v after the main statement does not change it (SQL Server deletes row 5)",
           result.ok and re.search(r"ORDER_ID = 5\b", sql_of(result)), result.refusal or result.sql)
     result = tr("SELECT order_id FROM orders; SET ROWCOUNT 10")
-    check("review 1: SET ROWCOUNT after the query does not limit it",
+    check("SET ROWCOUNT after the query does not limit it",
           result.ok and "FETCH" not in sql_of(result).upper(), result.refusal or result.sql)
     result = tr("SELECT order_id FROM orders WHERE order_id = @v; DECLARE @v INT = 1")
-    check("review 1: a variable used before its DECLARE is R49 (Msg 137)",
+    check("a variable used before its DECLARE is R49 (Msg 137)",
           not result.ok and result.refusal.id == "R49", result.refusal or result.sql)
     result = tr("DECLARE @a INT = 1; DECLARE @a INT = 2; SELECT order_id FROM orders WHERE order_id = @a")
-    check("review 1: a second DECLARE of one variable in a batch is R49 (Msg 134)",
+    check("a second DECLARE of one variable in a batch is R49 (Msg 134)",
           not result.ok and result.refusal.id == "R49" and "already been declared" in result.refusal.message,
           result.refusal or result.sql)
     result = tr("SELECT order_id FROM orders; USE probe_fixture")
-    check("review 1: USE after the query does not move its tables to that database (no @LINK)",
+    check("USE after the query does not move its tables to that database (no @LINK)",
           result.ok and "@" not in sql_of(result), result.refusal or result.sql)
     result = tr("USE probe_fixture; SELECT order_id FROM orders")
-    check("review 1: USE before the query moves its tables to that database (the control of the check above)",
+    check("USE before the query moves its tables to that database (the control of the check above)",
           result.ok and "@PROBE_FIXTURE" in sql_of(result), result.refusal or result.sql)
     result = tr("SET LANGUAGE british; DECLARE @d DATETIME = '2024-02-03'; SELECT dt FROM calendar WHERE dt = @d; "
                 "SET LANGUAGE us_english")
-    check("review 1+6: the DATEFORMAT of the main statement is the one before it (SQL Server 2024-03-02)",
+    check("DATEFORMAT: the DATEFORMAT of the main statement is the one before it (SQL Server 2024-03-02)",
           result.ok and "'2024-03-02" in sql_of(result), result.refusal or result.sql)
 
     # 3: B11 keeps the @ of a variable target
     result = tr("DECLARE @qty INT = 10; SET @qty += 5; SELECT product_id FROM products WHERE qty_on_hand > @qty")
-    check("review 3: SET @v += n adds to the variable (SQL Server 15), not to a column named like it",
+    check("SET @v += n adds to the variable (SQL Server 15), not to a column named like it",
           result.ok and re.search(r"QTY_ON_HAND > 15\b", sql_of(result)), result.refusal or result.sql)
     from tsql_translator import tsql_base
+    from tsql_translator import tsql_batch
     rc = tsql_base.RuleContext("oracle", "read", Options(), fixture_ora, frozenset())
-    batches = tsql.prepass("DECLARE @q INT = 1;\nSET @q += 2\nSELECT @q AS q", rc)
-    check("review 3: the B11 expression ends at the first word of a next statement without a semicolon",
+    batches = tsql_batch.prepass("DECLARE @q INT = 1;\nSET @q += 2\nSELECT @q AS q", rc)
+    check("the B11 expression ends at the first word of a next statement without a semicolon",
           batches and re.search(r"SET @q = @q \+ \(2\);?\nSELECT", batches[0][0]), batches)
 
     # 4: an aggregate without GROUP BY and HAVING always assigns
     result = tr("DECLARE @n INT = -1; SELECT @n = COUNT(*) FROM orders WHERE 1 = 0; SELECT @n AS n")
-    check("review 4: SELECT @v = COUNT(*) over no rows assigns 0 (no CASE WHEN EXISTS)",
+    check("SELECT @v = COUNT(*) over no rows assigns 0 (no CASE WHEN EXISTS)",
           result.ok and "EXISTS" not in sql_of(result).upper() and "COUNT(*)" in sql_of(result),
           result.refusal or result.sql)
     result = tr("DECLARE @s DECIMAL(18,2) = 0; SELECT @s = SUM(total_amount) FROM orders WHERE 1 = 0; SELECT @s AS s")
-    check("review 4: SELECT @v = SUM(..) over no rows assigns NULL (no earlier value 0.00)",
+    check("SELECT @v = SUM(..) over no rows assigns NULL (no earlier value 0.00)",
           result.ok and "EXISTS" not in sql_of(result).upper() and "0.00" not in sql_of(result),
           result.refusal or result.sql)
     result = tr("DECLARE @n INT = -1; SELECT @n = COUNT(*) FROM orders HAVING COUNT(*) > 100; SELECT @n AS n")
-    check("review 4: with HAVING no row keeps the earlier value (SQL Server -1)",
+    check("with HAVING no row keeps the earlier value (SQL Server -1)",
           result.ok and "EXISTS" in sql_of(result).upper() and "ELSE -1" in sql_of(result),
           result.refusal or result.sql)
     result = tr("DECLARE @n INT = -1; SELECT @n = SUM(qty) OVER () FROM order_lines; SELECT @n AS n")
-    check("review 4: a window function is not an aggregate of the SELECT (R06 without ORDER BY)",
+    check("a window function is not an aggregate of the SELECT (R06 without ORDER BY)",
           not result.ok and result.refusal.id == "R06", result.refusal or result.sql)
 
     # 5: L06 compares only, and with the type of the other side
     result = tr("UPDATE customers SET note = '' WHERE customer_id = 1", mode="write")
-    check("review 5: SET col = '' on Oracle stays an assignment with W01",
+    check("SET col = '' on Oracle stays an assignment with W01",
           result.ok and "SET NOTE = ''" in sql_of(result) and "W01" in {n.id for n in result.warnings},
           result.refusal or result.sql)
     result = tr("MERGE m_target AS t USING m_source AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET t.val = '';",
                 mode="write", schema=schemas[("fixture", "dml", "oracle")])
-    check("review 5: MERGE .. UPDATE SET col = '' stays an assignment",
+    check("MERGE .. UPDATE SET col = '' stays an assignment",
           result.ok and "RTRIM" not in sql_of(result).upper() and "VAL = ''" in sql_of(result).upper(),
           result.refusal or result.sql)
     result = tr("SELECT order_id FROM orders WHERE customer_id = ''")
-    check("review 5: an integer column = '' compares with 0 (SQL Server converts '' to 0)",
+    check("an integer column = '' compares with 0 (SQL Server converts '' to 0)",
           result.ok and re.search(r"CUSTOMER_ID = 0\b", sql_of(result)), result.refusal or result.sql)
     result = tr("SELECT cal_date FROM calendar WHERE cal_date <> ''")
-    check("review 5: a date column <> '' compares with 1900-01-01",
+    check("a date column <> '' compares with 1900-01-01",
           result.ok and "<> DATE '1900-01-01'" in sql_of(result), result.refusal or result.sql)
     result = tr("SELECT order_id FROM orders WHERE total_amount = ''")
-    check("review 5: a money column = '' compares with 0",
+    check("a money column = '' compares with 0",
           result.ok and re.search(r"TOTAL_AMOUNT = 0\b", sql_of(result)), result.refusal or result.sql)
     result = tr("SELECT product_id FROM products WHERE unit_price = ''")
-    check("review 5: a decimal column = '' is refused (SQL Server raises Msg 8114)",
-          not result.ok and result.refusal.id == "R25" and "8114" in result.refusal.message,
+    check("a decimal column = '' is refused (SQL Server raises Msg 8114)",
+          refused(result, "8114"),
           result.refusal or result.sql)
     result = tr("SELECT customer_id FROM customers WHERE code = ''")
-    check("review 5: a text column = '' keeps the L06 form",
+    check("a text column = '' keeps the L06 form",
           result.ok and "RTRIM(CODE) IS NULL" in sql_of(result), result.refusal or result.sql)
 
     # 6: the V01 date literal reads the DATEFORMAT of the batch (L01 of T3 writes DATE '..', TO_DATE('..') or
@@ -2601,31 +2542,31 @@ def review_checks(tsql, tr, fixture_ora, schemas):
             ("SET DATEFORMAT dmy; DECLARE @d DATETIME = '03/02/2024'",
              "'2024-02-03", "dd/mm/yyyy under dmy is day, month, year (L01; SQL Server 2024-02-03)")):
         result = tr(text + "; SELECT dt FROM calendar WHERE dt = @d")
-        check("review 6: %s" % label, result.ok and want in sql_of(result), result.refusal or result.sql)
+        check("DATEFORMAT: %s" % label, result.ok and want in sql_of(result), result.refusal or result.sql)
     result = tr("SET DATEFORMAT dmy; DECLARE @d DATE = '2024-02-03'; SELECT dt FROM calendar WHERE cal_date = @d")
-    check("review 6: date yyyy-mm-dd is year, month, day under dmy",
+    check("DATEFORMAT: date yyyy-mm-dd is year, month, day under dmy",
           result.ok and "DATE '2024-02-03'" in sql_of(result), result.refusal or result.sql)
     result = tr("SET DATEFORMAT dmy; DECLARE @d DATETIME = '2024-02-13'; SELECT dt FROM calendar WHERE dt = @d")
-    check("review 6: a month 13 after the dmy reading is R50 (Msg 242)",
+    check("DATEFORMAT: a month 13 after the dmy reading is R50 (Msg 242)",
           not result.ok and result.refusal.id == "R50", result.refusal or result.sql)
     for text in ("SET DATEFORMAT ydm; DECLARE @d DATETIME = '03/02/2024'",
                  "SET DATEFORMAT ymd; DECLARE @d DATETIME = '03/02/24'",
                  "SET DATEFORMAT myd; DECLARE @d DATE = '03/02/24'"):
         result = tr(text + "; SELECT dt FROM calendar WHERE dt = @d")
-        check("review 6: a date text whose reading depends on an unmeasured DATEFORMAT is refused (%s)" % text[:22],
-              not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+        check("DATEFORMAT: a date text whose reading depends on an unmeasured DATEFORMAT is refused (%s)" % text[:22],
+              refused(result), result.refusal or result.sql)
     for text, label in (("SET DATEFORMAT ydm; SELECT TRY_CAST(s AS datetime) AS d FROM samples", "a text column"),
                         ("SET DATEFORMAT dym; SELECT id FROM samples WHERE ISDATE(s) = 1", "ISDATE of a text column")):
         result = tr(text, schema=schemas[("fixture", "dates", "oracle")])
-        check("review 6: %s under an unmeasured DATEFORMAT is refused" % label,
-              not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+        check("DATEFORMAT: %s under an unmeasured DATEFORMAT is refused" % label,
+              refused(result), result.refusal or result.sql)
     result = tr("SET DATEFORMAT ydm; DECLARE @d DATE = '2024-02-03'; SELECT dt FROM calendar WHERE cal_date = @d")
-    check("review 6: a date yyyy-mm-dd under ydm stays year, month, day (SQL Server 2022 measured)",
+    check("DATEFORMAT: a date yyyy-mm-dd under ydm stays year, month, day (SQL Server 2022 measured)",
           result.ok and "DATE '2024-02-03'" in sql_of(result), result.refusal or result.sql)
     for dateformat in ("ydm", "dym"):
         result = tr("SET DATEFORMAT %s; DECLARE @d DATETIME = '2024-02-03'; SELECT dt FROM calendar WHERE dt = @d"
                     % dateformat)
-        check("review 6: datetime yyyy-mm-dd under %s is year, day, month (SQL Server 2022 2024-03-02)" % dateformat,
+        check("DATEFORMAT: datetime yyyy-mm-dd under %s is year, day, month (SQL Server 2022 2024-03-02)" % dateformat,
               result.ok and "'2024-03-02" in sql_of(result), result.refusal or result.sql)
 
     # dates: L01 and the D rules of tsql_dates.py; each expected value was run on SQL Server 2022
@@ -2633,13 +2574,13 @@ def review_checks(tsql, tr, fixture_ora, schemas):
     for target, schema in (("oracle", dates_ora), ("postgres", dates_pg)):
         result = tr("INSERT INTO orders (due_date, ordered_at, order_no) VALUES ('2024-03-01 14:30', "
                     "'2024-03-01 14:30', '2024-03-01 14:30')", target=target, mode="write", schema=schema)
-        check("dates review 1: equal INSERT texts take the type of their own column (date, datetime2, text) (%s)" % target,
+        check("dates: equal INSERT texts take the type of their own column (date, datetime2, text) (%s)" % target,
               result.ok and "(DATE '2024-03-01', TIMESTAMP '2024-03-01 14:30:00', '2024-03-01 14:30')"
               in sql_of(result), result.refusal or result.sql)
         result = tr("SELECT ISDATE('') AS a, ISDATE('   ') AS b, ISDATE(s) AS c FROM samples", target=target,
                     schema=schema)
         blank = "WHEN TRIM(S) IS NULL THEN 0" if target == "oracle" else "WHEN TRIM(s) = '' THEN 0"
-        check("dates review 2: ISDATE of an empty or blank text is 0 (literal and column) (%s)" % target,
+        check("dates: ISDATE of an empty or blank text is 0 (literal and column) (%s)" % target,
               result.ok and re.search(r"SELECT 0 AS \"?a\"?, 0 AS \"?b\"?,", sql_of(result))
               and ("CASE " + blank) in sql_of(result), result.refusal or result.sql)
         for text, want in (("SET DATEFORMAT dmy; SELECT PARSE('01/02/2024' AS date) AS p FROM calendar",
@@ -2647,47 +2588,50 @@ def review_checks(tsql, tr, fixture_ora, schemas):
                            ("SET LANGUAGE british; SELECT PARSE('01/02/2024' AS date) AS p FROM calendar",
                             "DATE '2024-02-01'")):
             result = tr(text, target=target, schema=schema)
-            check("dates review 4: PARSE follows the language, not SET DATEFORMAT (%s; %s)" % (text[:21], target),
+            check("dates: PARSE follows the language, not SET DATEFORMAT (%s; %s)" % (text[:21], target),
                   result.ok and want in sql_of(result), result.refusal or result.sql)
         result = tr("SELECT DATEADD(day, DATEDIFF(day, 0, dt), 0) AS a FROM calendar", target=target, schema=schema)
         base = ("DATE '1900-01-01' + NUMTODSINTERVAL(" if target == "oracle"
                 else "TIMESTAMP '1900-01-01 00:00:00' + (CAST(dt AS DATE)")
-        check("dates review 5: an integer literal as the DATEADD date is 1900-01-01 plus n days (%s)" % target,
+        check("dates: an integer literal as the DATEADD date is 1900-01-01 plus n days (%s)" % target,
               result.ok and base in sql_of(result) and "(0 +" not in sql_of(result) and " 0 + " not in sql_of(result),
               result.refusal or result.sql)
+        days = ("DATE '1900-01-01' + NUMTODSINTERVAL(DAY_OFFSET, 'DAY')" if target == "oracle"
+                else "TIMESTAMP '1900-01-01 00:00:00' + day_offset * INTERVAL '1 day'")
         for text, plan in (("DATEADD(month, 2, 1.5)", "1900-01-02 12:00:00"),
-                           ("DATEADD(day, 1, day_offset)", "25920000")):
+                           ("DATEADD(day, 1, day_offset)", days)):
             result = tr("SELECT %s AS b FROM calendar" % text, target=target, schema=schema)
-            check("dates review 5: %s converts its number date as CAST(x AS datetime) (%s)" % (text, target),
-                  (result.ok and plan in sql_of(result)) or (not result.ok and result.refusal.id == "R25"
-                                                                  and " to datetime" in result.refusal.message),
+            check("dates: %s converts its number date as CAST(x AS datetime) (%s)" % (text, target),
+                  (result.ok and plan in sql_of(result)) or refused(result, " to datetime"),
                   result.refusal or result.sql)
         for text, kind in (("DATETIMEFROMPARTS(1700, 1, 1, 0, 0, 0, 0)", "datetime"),
                            ("DATETIMEFROMPARTS(2024, 1, 1, 0, 0, 0, 1000)", "datetime"),
                            ("DATETIME2FROMPARTS(2024, 1, 1, 0, 0, 0, 100, 2)", "datetime2"),
                            ("SMALLDATETIMEFROMPARTS(2080, 1, 1, 0, 0)", "smalldatetime")):
             result = tr("SELECT %s AS a FROM calendar" % text, target=target, schema=schema)
-            check("dates review 6: %s is R50 (SQL Server Msg 289) (%s)" % (text, target),
+            check("dates: %s is R50 (SQL Server Msg 289) (%s)" % (text, target),
                   not result.ok and result.refusal.id == "R50" and ("type %s," % kind) in result.refusal.message,
                   result.refusal or result.sql)
     result = tr("SELECT DAY(dt2 AT TIME ZONE 'UTC' AT TIME ZONE 'Singapore Standard Time') AS d, "
                 "YEAR(SYSDATETIMEOFFSET()) AS y, DAY(dt) AS e FROM calendar", schema=dates_ora)
-    check("dates review 3: Oracle YEAR/MONTH/DAY of a datetimeoffset read the local fields (no UTC EXTRACT)",
+    check("dates: Oracle YEAR/MONTH/DAY of a datetimeoffset read the local fields (no UTC EXTRACT)",
           result.ok and "EXTRACT(DAY FROM CAST((FROM_TZ(" in sql_of(result)
           and "EXTRACT(YEAR FROM CAST(SYSTIMESTAMP AS TIMESTAMP(9)))" in sql_of(result)
           and "EXTRACT(DAY FROM DT)" in sql_of(result), result.refusal or result.sql)
     # The "applied rules" list keeps one name per rule id;
-    # the engine cases of the date classes are tools/tsql_dates_cases.json (corpus dates/*)
+    # the engine cases of the date classes are the dates corpus
     #
+    from tsql_translator import tsql_rules
     names = collections.defaultdict(set)
-    for rules in (tsql.P8_RULES, tsql.P9_RULES, tsql.P10_RULES, tsql.P11_RULES, tsql.P12_RULES):
+    for rules in (tsql_rules.P8_RULES, tsql_rules.P9_RULES, tsql_rules.P10_RULES, tsql_rules.P11_RULES,
+                  tsql_rules.P12_RULES):
         for rule in rules:
             names[rule.id].add(rule.name or rule.id)
     dates = {rid: sorted(found) for rid, found in names.items() if re.fullmatch(r"D\d\d", rid)}
     check("dates: one name per date rule id (D18 'FORMAT dates', D21 'datetime as a number')",
           all(len(found) == 1 for found in dates.values()) and dates.get("D18") == ["FORMAT dates"]
           and dates.get("D21") == ["datetime as a number"], dates)
-    # The engine cases are tools/tsql_dates_cases.json (corpus dates/*);
+    # The engine cases are the dates corpus;
     # these checks hold the translation shapes that the engine rows do not show
     result = tr("SELECT order_id FROM orders WHERE ordered_at <= {ts '2024-01-31 23:59:59.997'}", schema=dates_pg,
                 target="postgres")
@@ -2715,13 +2659,14 @@ def review_checks(tsql, tr, fixture_ora, schemas):
         result = tr("SELECT ev.id FROM ev WHERE t < '9999-12-31 23:59:59.99999999'", target=target, schema=schema)
         check("dates N5: a literal that rounds past 9999-12-31 is the largest value, no internal error (%s)" % target,
               result.ok and "9999-12-31 23:59:59.999999" in sql_of(result), result.refusal or result.sql)
+    from tsql_translator._contract import MAX_BYTES
     for target, schema, column, count in (("postgres", dates_pg, "TRY_CONVERT(datetime, s, 103)", 9),
                                           ("oracle", dates_ora, "TRY_CAST(s AS time(0))", 6),
                                           ("postgres", dates_pg, "TRY_PARSE(s AS smalldatetime)", 9)):
         cols = ", ".join("%s AS c%d" % (column, i) for i in range(count))
         result = tr("SELECT id, %s FROM samples" % cols, target=target, schema=schema)
         check("dates N4: %d x %s stays below the size limit (%s)" % (count, column, target),
-              result.ok and len(result.sql) < 120 * 1024, result.refusal or len(result.sql or ""))
+              result.ok and len(result.sql) < MAX_BYTES * 3 // 4, result.refusal or len(result.sql or ""))
     result = tr("SELECT TRY_PARSE('2024-02-03' AS smalldatetime) AS a, TRY_PARSE('2079-06-06 23:59:29.998' AS "
                 "smalldatetime) AS b FROM calendar", target="postgres", schema=dates_pg)
     check("dates N3: TRY_PARSE to smalldatetime gives the value",
@@ -2744,10 +2689,10 @@ def review_checks(tsql, tr, fixture_ora, schemas):
 
     # 7: only a database of the catalogue becomes @LINK
     result = tr("SELECT * FROM [X) T2, (SELECT 1 FROM DUAL].dbo.t")
-    check("review 7: an unknown Oracle database name is refused, never put into the text",
-          not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+    check("an unknown Oracle database name is refused, never put into the text",
+          refused(result), result.refusal or result.sql)
     result = tr("SELECT order_id FROM probe_fixture.dbo.orders")
-    check("review 7: a database of the catalogue becomes its link text",
+    check("a database of the catalogue becomes its link text",
           result.ok and "@PROBE_FIXTURE" in sql_of(result), result.refusal or result.sql)
 
     # 8: Oracle OUTPUT without the M04 out binds is refused in the translator; with M04 it ends with RETURNING .. INTO
@@ -2755,10 +2700,10 @@ def review_checks(tsql, tr, fixture_ora, schemas):
     output = "UPDATE orders SET status = 'X' OUTPUT inserted.order_id WHERE order_id = 1"
     result = tsql.translate(output, tsql.Context("oracle", "write", dml_ora, tsql.Options()),
                             _disabled=frozenset({"M04"}))
-    check("review 8: Oracle OUTPUT without RETURNING INTO (M04 off) is R20",
+    check("Oracle OUTPUT without RETURNING INTO (M04 off) is R20",
           not result.ok and result.refusal.id == "R20", result.refusal or result.sql)
     result = tr(output, mode="write", schema=dml_ora)
-    check("review 8: Oracle OUTPUT with M04 runs as RETURNING .. INTO :o1 with Translation.returning",
+    check("Oracle OUTPUT with M04 runs as RETURNING .. INTO :o1 with Translation.returning",
           result.ok and sql_of(result).endswith("INTO :o1") and result.returning
           and [c["name"] for c in result.returning] == ["ORDER_ID"], result.refusal or (result.sql, result.returning))
 
@@ -2768,33 +2713,30 @@ def review_checks(tsql, tr, fixture_ora, schemas):
     from tsql_translator import tsql_query
     problem = tsql.write_problem()
     registered = {r.id for r in tsql_dates.LITERAL_RULES + tsql_query.TEXT_RULES + tsql_dml.WRITE_RULES}
-    check("review 2: write_problem() names the missing write rules of this build",
+    check("write_problem() names the missing write rules",
           (problem is not None) == (not {"L01", "T02", "M06", "M07", "M08"} <= registered), problem)
-    saved = (tsql_dates.LITERAL_RULES, tsql_query.TEXT_RULES, tsql_dml.WRITE_RULES)
 
     def markers(*ids):
         return [tsql_base.Rule(rid, lambda node, rc: None, nodes=(tsql_base.exp.Column,)) for rid in ids]
-    try:
-        tsql_dates.LITERAL_RULES, tsql_query.TEXT_RULES = markers("L01"), markers("T02")
-        tsql_dml.WRITE_RULES = markers("M06", "M07", "M08")
-        open_problem = tsql.write_problem()
-        # the gate reads the rule ids, not only that the lists are not empty
-        tsql_query.TEXT_RULES = markers("T01")
-        no_t02 = tsql.write_problem()
-        tsql_query.TEXT_RULES, tsql_dml.WRITE_RULES = markers("T02"), markers("K01")
-        no_m = tsql.write_problem()
-    finally:
-        tsql_dates.LITERAL_RULES, tsql_query.TEXT_RULES, tsql_dml.WRITE_RULES = saved
-    check("review 2: with L01, T02, M06, M07 and M08 registered write_problem() is None", open_problem is None,
+
+    def problem_with(text_rules, write_rules):
+        with helpers.patched("LITERAL_RULES", markers("L01"), "tsql_dates.py"), \
+                helpers.patched("TEXT_RULES", markers(*text_rules), "tsql_query.py"), \
+                helpers.patched("WRITE_RULES", markers(*write_rules), "tsql_dml.py"):
+            return tsql.write_problem()
+    open_problem = problem_with(("T02",), ("M06", "M07", "M08"))
+    # the gate reads the rule ids, not only that the lists are not empty
+    no_t02 = problem_with(("T01",), ("M06", "M07", "M08"))
+    no_m = problem_with(("T02",), ("K01",))
+    check("with L01, T02, M06, M07 and M08 registered write_problem() is None", open_problem is None,
           open_problem)
-    check("a TEXT_RULES list without T02 keeps T-SQL Write off", no_t02 is not None and "T02" in no_t02,
+    check("a TEXT_RULES list without T02 keeps T-SQL Write off", no_t02 is not None and "text rules" in no_t02,
           no_t02)
     check("a WRITE_RULES list without M06, M07 and M08 keeps T-SQL Write off",
-          no_m is not None and "M06" in no_m, no_m)
+          no_m is not None and "write rules" in no_m, no_m)
 
 def bit_variable_checks(tsql, tr, schemas):
-    """G8 (tables F6: a bit variable on PostgreSQL) and G9."""
-    sql_of = lambda result: " ".join((result.sql or "").split())  # noqa: E731
+    """A bit variable on PostgreSQL, and the integer form of a bit."""
     result = tr("DECLARE @b bit = 0; SELECT customer_id FROM customers WHERE @b = ''", target="postgres")
     check("a bit variable against '' is 0 = 0 on PostgreSQL", result.ok and "0 = 0" in sql_of(result),
           result.refusal or result.sql)
@@ -2818,17 +2760,11 @@ def bit_variable_checks(tsql, tr, schemas):
                   result.ok and want.lower() in sql_of(result).lower(), result.refusal or result.sql)
         result = tr("DECLARE @f varchar(5) = ''; SELECT CAST(@f AS decimal(5,2)) AS d FROM customers", target=target)
         check("CAST('' AS decimal) is R25 with Msg 8114 on %s" % target,
-              not result.ok and "8114" in result.refusal.message, result.refusal or result.sql)
-
-
-VALUE_FORM_UNITS.append(bit_variable_checks)
+              refused(result, "8114"), result.refusal or result.sql)
 
 
 def funcs_review_checks(tsql, tr):
     """Checks of the X and S rules; each check failed before its fix."""
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
     def untyped(text, target):
         return tsql.translate(text, tsql.Context(target, "read", None, tsql.Options()))
 
@@ -2876,8 +2812,8 @@ def funcs_review_checks(tsql, tr):
     for target in TARGETS:
         for text in ("SELECT CAST(ref AS INT) AS r FROM res_partner", "SELECT CAST(price / 2.0 AS INT) AS r FROM t"):
             result = untyped(text, target)
-            check("funcs case 5: X05 without a catalogue: %s is refused (R25, GB-7) on %s" % (text[7:30], target),
-                  not result.ok and result.refusal.id == "R25" and "is unknown here" in result.refusal.message,
+            check("funcs: X05 without a catalogue: %s is refused (R25) on %s" % (text[7:30], target),
+                  refused(result, "is unknown here"),
                   result.refusal or result.sql)
 
     # 6: TRY_CAST gives NULL for a non-NULL text: the X11 NULL test of Oracle tests the TRY_CAST value
@@ -2890,9 +2826,9 @@ def funcs_review_checks(tsql, tr):
           result.ok and re.search(r"WHEN CASE WHEN .* END IS NULL THEN NULL", sql_of(result)),
           result.refusal or result.sql)
 
-    # the finish run: a bit variable against a boolean column (select/var_bit)
+    # a bit variable against a boolean column (select/var_bit)
     result = tr("DECLARE @flag bit = 1; SELECT customer_id FROM customers WHERE is_active = @flag", target="postgres")
-    check("t2 finish: a bit variable against a PostgreSQL boolean column is TRUE",
+    check("a bit variable against a PostgreSQL boolean column is TRUE",
           result.ok and re.search(r"is_active = TRUE", sql_of(result)), result.refusal or result.sql)
 
 
@@ -2900,9 +2836,6 @@ def funcs_review_checks(tsql, tr):
 def funcs_class_checks(tsql, tr):
     """Text checks of each finding class of the X and S rules (each one failed before its fix). The funcs cases of
     tools/tsql_funcs_cases.py prove the rows of the same classes on the engines."""
-    def sql_of(result):
-        return " ".join((result.sql or "").split())
-
     # X11 NULL classes on Oracle (meaning 1 and 2, output 3): the NULL test is the SQL Server condition
     result = tr("SELECT 'a' + ISNULL(city, '') AS x FROM customers")
     check("X11: ISNULL(city, '') is never NULL: no NULL test (Oracle reads its '' as NULL)",
@@ -2993,15 +2926,15 @@ def funcs_class_checks(tsql, tr):
     # more inputs of the X and S rules
     for target in TARGETS:
         result = tr("SELECT ISNUMERIC(code) AS x FROM customers", target=target)
-        check("X28: the ISNUMERIC money form needs a character that is not a space (%s)" % target,
-              result.ok and ("[^[:space:]]" in sql_of(result) or "\\S" in sql_of(result)), result.refusal or result.sql)
+        check("X28: the ISNUMERIC money form takes no blank text and no plain number (%s)" % target,
+              result.ok and " AND NOT " in sql_of(result), result.refusal or result.sql)
         result = tr("SELECT STUFF((SELECT code FROM customers ORDER BY code FOR XML PATH('')), 1, 0, '') AS x",
                     target=target)
         check("S14: a bare column in the FOR XML idiom is R31 (SQL Server writes element tags) (%s)" % target,
               not result.ok and result.refusal.id == "R31", result.refusal or result.sql)
         result = tr("SELECT TRANSLATE(code, 'ab', 'x') AS x FROM customers", target=target)
         check("S21: TRANSLATE with literal arguments of different lengths is R25 (SQL Server error 9828) (%s)"
-              % target, not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+              % target, refused(result), result.refusal or result.sql)
         result = tr("SELECT SUM(qty) AS s, AVG(qty) AS a FROM order_lines", target=target)
         check("X03: SUM and AVG of int raise over the int range, as SQL Server (%s)" % target,
               result.ok and sql_of(result).count("BETWEEN -2147483648 AND 2147483647") == 2,
@@ -3020,50 +2953,48 @@ def funcs_class_checks(tsql, tr):
 def funcs_derived_checks(tsql, tr, schemas):
     """Text checks of each finding class of derived columns, char padding, nested text and PIVOT (each one failed
     before its fix). The funcs cases of tools/tsql_funcs_cases.py prove the rows of the same classes on the engines."""
-    def sql_of(result):
-        text = " ".join((result.sql or "").split())
-        return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", text))
-
     # a column of a derived table or CTE has the T-SQL type of its source expression (AVG, ROUND: not float)
     for target in TARGETS:
         result = tr("SELECT CAST(x.a AS decimal(10,2)) AS v FROM (SELECT order_id, AVG(unit_price) AS a "
                     "FROM order_lines GROUP BY order_id) x", target=target)
         check("N1 X05: CAST(derived AVG(decimal) AS decimal) is a plain CAST, not the float template (%s)"
-              % target, result.ok and not re.search(r"LOG\(2, ABS|LN\(ABS", sql_of(result), re.I),
+              % target, result.ok and not re.search(r"LOG\(2, ABS|LN\(ABS", sql_of(result, tight=True), re.I),
               result.refusal or result.sql)
         result = tr("WITH c AS (SELECT ROUND(SUM(unit_price), 2) AS q FROM order_lines) SELECT CONCAT('x', q) AS v "
                     "FROM c", target=target)
         check("N1 X10: the text of a CTE ROUND(SUM(decimal(12,4))) column is decimal(38,4) text (%s)" % target,
-              result.ok and "EEEE" not in sql_of(result) and (
-                  "'FM" + "9" * 33 + "0.0000'" in sql_of(result)
-                  or re.search(r"(NUMERIC|DECIMAL)\(38, 4\)", sql_of(result))),
+              result.ok and "EEEE" not in sql_of(result, tight=True) and (
+                  "'FM" + "9" * 33 + "0.0000'" in sql_of(result, tight=True)
+                  or re.search(r"(NUMERIC|DECIMAL)\(38, 4\)", sql_of(result, tight=True))),
               result.refusal or result.sql)
         result = tr("SELECT v.a / 2 AS h FROM (SELECT order_id, AVG(qty) AS a FROM order_lines GROUP BY order_id) v",
                     target=target)
         check("N1 X01: a derived AVG(int) column is int: / 2 is an integer division (Oracle TRUNC, PostgreSQL "
               "an INT AVG) (%s)" % target, result.ok and re.search(
-                  r"TRUNC\(v\.a / 2\)" if target == "oracle" else r"CAST\(TRUNC\(AVG\(qty\)\) AS INT\)",
-                  sql_of(result), re.I), result.refusal or result.sql)
+                  r"TRUNC\(v\.a / 2\)" if target == "oracle"
+                  else r"CAST\(DIV\(SUM\(qty\), COUNT\(qty\)\) AS INT\)",
+                  sql_of(result, tight=True), re.I), result.refusal or result.sql)
         result = tr("SELECT CONCAT('p', POWER(unit_price, 2)) AS v FROM products", target=target)
-        check("F1 X20: POWER(decimal(12,2), 2) is decimal(38,2) (%s)" % target,
-              result.ok and ("'FM" + "9" * 35 + "0.00'" in sql_of(result)
-                             or re.search(r"(NUMERIC|DECIMAL)\(38, 2\)", sql_of(result))),
+        check("X20: POWER(decimal(12,2), 2) is decimal(38,2) (%s)" % target,
+              result.ok and ("'FM" + "9" * 35 + "0.00'" in sql_of(result, tight=True)
+                             or re.search(r"(NUMERIC|DECIMAL)\(38, 2\)", sql_of(result, tight=True))),
               result.refusal or result.sql)
     result = tr("SELECT CAST(ROR_ZO AS decimal(12,2)) AS v FROM DEMEKU.KID_PAPILUP_BUK",
                 schema=schemas[("oracle_subset", "schemas", "oracle")])
-    check("F2 X05: an Oracle NUMBER without precision (typed float) holds exact decimals: a plain CAST",
-          result.ok and not re.search(r"LOG\(2, ABS", sql_of(result), re.I), result.refusal or result.sql)
+    check("X05: an Oracle NUMBER without precision (typed float) holds exact decimals: a plain CAST",
+          result.ok and not re.search(r"LOG\(2, ABS", sql_of(result, tight=True), re.I), result.refusal or result.sql)
 
     # a string function of char(n) is varchar (no padding of its result); PostgreSQL pads a char(n) value that a
     # text function or CAST AS varchar reads (bpchar to text drops the blanks; CONCAT keeps them: F3 is no defect)
     result = tr("SELECT RTRIM(CONVERT(char(10), qty)) + '|' AS v FROM order_lines", target="postgres")
     check("RTRIM of char(10) is varchar: its result is not padded again (PostgreSQL)",
-          result.ok and not re.search(r"RPAD\(CAST\(RTRIM", sql_of(result), re.I), result.refusal or result.sql)
+          result.ok and not re.search(r"RPAD\(CAST\(RTRIM", sql_of(result, tight=True), re.I),
+          result.refusal or result.sql)
     result = tr("SELECT LTRIM(CAST(code AS char(10))) + '|' AS v, SUBSTRING(CAST(code AS char(10)), 2, 9) AS w "
                 "FROM customers", target="postgres")
     check("LTRIM and SUBSTRING read the padded char(10) value (PostgreSQL)",
-          result.ok and re.search(r"LTRIM\(RPAD\(CAST\(", sql_of(result), re.I)
-          and re.search(r"SUBSTRING\(RPAD\(CAST\(", sql_of(result), re.I), result.refusal or result.sql)
+          result.ok and re.search(r"LTRIM\(RPAD\(CAST\(", sql_of(result, tight=True), re.I)
+          and re.search(r"SUBSTRING\(RPAD\(CAST\(", sql_of(result, tight=True), re.I), result.refusal or result.sql)
     result = tr("SELECT ISNULL(CAST(city AS char(8)), 'none') + '|' AS v FROM customers")
     check("N2 X12: ISNULL(char(8), 'none') pads the second value to char(8) (Oracle)",
           result.ok and "'none    '" in (result.sql or ""), result.refusal or result.sql)
@@ -3071,10 +3002,10 @@ def funcs_derived_checks(tsql, tr, schemas):
     # X11 inside X11: the inner chain is tested by its own SQL Server condition, never a predicate of the user
     result = tr("SELECT 'Code: ' + RIGHT('000' + CAST(IIF(qty > 0, qty, 0) AS varchar(3)), 3) AS v FROM order_lines")
     check("a nested string + does not test a predicate of the user as a value (Oracle: QTY > 0 IS NULL)",
-          result.ok and not re.search(r"> 0 IS NULL", sql_of(result), re.I), result.refusal or result.sql)
+          result.ok and not re.search(r"> 0 IS NULL", sql_of(result, tight=True), re.I), result.refusal or result.sql)
     result = tr("SELECT 'x' + LTRIM(city + CASE WHEN customer_id > 0 THEN 'a' END) AS v FROM customers")
     check("a CASE without ELSE inside LTRIM inside a string + (Oracle)",
-          result.ok and not re.search(r"> 0 IS NULL", sql_of(result), re.I), result.refusal or result.sql)
+          result.ok and not re.search(r"> 0 IS NULL", sql_of(result, tight=True), re.I), result.refusal or result.sql)
 
     # X03 puts no guard inside a PIVOT clause (Oracle ORA-56902); Q18 guards each cell of its CASE form (A11 of
     # the one guard per IN value, no PIVOT clause left)
@@ -3082,8 +3013,8 @@ def funcs_derived_checks(tsql, tr, schemas):
         result = tr("SELECT * FROM (SELECT order_id, line_no, qty FROM order_lines) s PIVOT (SUM(qty) FOR line_no "
                     "IN ([1], [2])) pv", target=target)
         check("SUM(int) inside PIVOT has one int guard per cell and no PIVOT clause (%s)" % target,
-              result.ok and sql_of(result).count("BETWEEN -2147483648") == 2
-              and "PIVOT(" not in sql_of(result).upper().replace(" ", ""), result.refusal or result.sql)
+              result.ok and sql_of(result, tight=True).count("BETWEEN -2147483648") == 2
+              and "PIVOT(" not in sql_of(result, tight=True).upper().replace(" ", ""), result.refusal or result.sql)
 
 
 def dml_review_checks(tsql, tsql_schema, schemas):
@@ -3093,21 +3024,18 @@ def dml_review_checks(tsql, tsql_schema, schemas):
     def tr(text, target, schema=None):
         return tsql.translate(text, tsql.Context(target, "write", schema or dml[target], tsql.Options()))
 
-    def sql_of(result):
-        return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", " ".join((result.sql or "").split())))
-
     # 1: a column qualified with the target name inside a subquery that reads that table stays in the subquery
     result = tr("UPDATE orders SET status = 'X' OUTPUT deleted.status WHERE orders.customer_id IN (SELECT "
                 "orders.customer_id FROM orders WHERE orders.total_amount > 1000)", "postgres")
-    check("dml review 1: PostgreSQL OUTPUT deleted keeps the subquery columns on the subquery table",
+    check("dml: PostgreSQL OUTPUT deleted keeps the subquery columns on the subquery table",
           result.ok and "n_.customer_id IN (SELECT orders.customer_id FROM orders WHERE orders.total_amount > 1000)"
-          in sql_of(result), result.refusal or result.sql)
+          in sql_of(result, tight=True), result.refusal or result.sql)
     result = tr("MERGE m_target USING m_source AS s ON m_target.id = s.id WHEN MATCHED AND m_target.qty IN (SELECT "
                 "m_target.qty FROM m_target WHERE m_target.id > 3) THEN UPDATE SET val = s.val WHEN MATCHED THEN "
                 "DELETE;", "oracle")
-    check("dml review 1: the MERGE action form keeps the subquery columns on the subquery table",
-          result.ok and "t2.QTY IN (SELECT M_TARGET.QTY FROM M_TARGET WHERE M_TARGET.ID > 3)" in sql_of(result),
-          result.refusal or result.sql)
+    check("dml: the MERGE action form keeps the subquery columns on the subquery table",
+          result.ok and "t2.QTY IN (SELECT M_TARGET.QTY FROM M_TARGET WHERE M_TARGET.ID > 3)"
+          in sql_of(result, tight=True), result.refusal or result.sql)
 
     # 2: PostgreSQL identity columns (a PostgreSQL serial id: the catalogue marks a nextval default as identity)
     with open(CORPUS / "schema_fixture.json", encoding="utf-8") as handle:
@@ -3117,45 +3045,46 @@ def dml_review_checks(tsql, tsql_schema, schemas):
             if table["name"] == "t_ident" and column["name"] == "id":
                 column["default"] = "nextval('t_ident_id_seq'::regclass)"
     serial = tsql_schema.build(doc)
-    for text, want in (("INSERT INTO t_ident VALUES ('a', 7)", "R25"),
+    for text, want in (("INSERT INTO t_ident VALUES ('a', 7)", None),
+                       ("INSERT INTO t_ident VALUES (50, 'a', 7)", "R25"),
                        ("INSERT INTO t_ident (id, name, qty) VALUES (50, 'x', 1)", "R25"),
                        ("UPDATE t_ident SET id = 9 WHERE qty = 1", "R25"),
                        ("INSERT INTO t_ident (name, qty) VALUES ('x', 1)", None),
                        ("INSERT INTO t_ident DEFAULT VALUES", None)):
         result = tr(text, "postgres", serial)
-        check("dml review 2: PostgreSQL identity column: %s -> %s" % (text, want or "runs"),
-              (result.ok and want is None) or (not result.ok and result.refusal.id == want),
+        check("dml: PostgreSQL identity column: %s -> %s" % (text, want or "runs"),
+              (result.ok and want is None) or refused(result, rule=want),
               result.refusal or result.sql)
 
     # 4: DELETE .. OUTPUT before a trailing -- comment keeps its OUTPUT
     for target, end in (("postgres", "RETURNING k"), ("oracle", "INTO :o1")):
         result = tr("DELETE FROM t_kv OUTPUT deleted.k WHERE n = 5 -- tidy", target)
-        check("dml review 4: DELETE .. OUTPUT before a -- comment keeps OUTPUT (%s)" % target,
-              result.ok and end in sql_of(result),
+        check("dml: DELETE .. OUTPUT before a -- comment keeps OUTPUT (%s)" % target,
+              result.ok and end in sql_of(result, tight=True),
               result.refusal or result.sql)
 
     # 5: '1 2' is a conversion error on SQL Server (Msg 245); '- 2' is -2
     result = tr("INSERT INTO t_kv (k, n) VALUES ('a', '1 2'), ('b', 3)", "postgres")
-    check("dml review 5: M02 refuses '1 2' into int", not result.ok and result.refusal.id == "R25",
+    check("dml: M02 refuses '1 2' into int", refused(result),
           result.refusal or result.sql)
     result = tr("INSERT INTO t_kv (k, n) VALUES ('a', '- 2'), ('b', 3)", "postgres")
-    check("dml review 5: M02 reads '- 2' as -2", result.ok and "('a', -2)" in sql_of(result),
+    check("dml: M02 reads '- 2' as -2", result.ok and "('a', -2)" in sql_of(result, tight=True),
           result.refusal or result.sql)
 
-    # 6: column types without a K01 proof
+    # column types without a K01 proof
     for text, target, want in (("CREATE TABLE z1 (a datetimeoffset)", "postgres", "R42"),
                                ("CREATE TABLE z1 (a datetimeoffset)", "oracle", "R25"),
                                ("CREATE TABLE z2 (a smalldatetime)", "oracle", "R25"),
                                ("CREATE TABLE z3 (a ntext)", "oracle", "R25"),
                                ("ALTER TABLE t_alt ALTER COLUMN v time(3)", "postgres", "R25")):
         result = tr(text, target)
-        check("dml review 6: %s on %s -> %s" % (text, target, want),
-              not result.ok and result.refusal.id == want, result.refusal or result.sql)
+        check("dml: %s on %s -> %s" % (text, target, want),
+              refused(result, rule=want), result.refusal or result.sql)
 
     # 7: an ORDER BY name that is a select-list alias orders by the aliased expression
     result = tr("WITH x AS (SELECT TOP 2 status AS order_id FROM orders ORDER BY order_id) UPDATE x SET "
                 "order_id = 'Z'", "postgres")
-    check("dml review 7: ORDER BY a select-list alias over a non-key column is R17",
+    check("dml: ORDER BY a select-list alias over a non-key column is R17",
           not result.ok and result.refusal.id == "R17", result.refusal or result.sql)
 
 
@@ -3167,14 +3096,11 @@ def dml_class_checks(tsql, tsql_schema, schemas):
     def tr(text, target, schema=None):
         return tsql.translate(text, tsql.Context(target, "write", schema or dml[target], tsql.Options()))
 
-    def sql_of(result):
-        return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", " ".join((result.sql or "").split())))
-
     # M06: every FROM source of the PostgreSQL inner-join form stays in FROM
     result = tr("UPDATE a SET qty = 0 FROM m_target a JOIN m_source s ON s.id = a.id JOIN t_kv k ON k.n = s.id "
                 "CROSS JOIN m_source_dup d WHERE k.v = 'z'", "postgres")
     check("PostgreSQL UPDATE .. FROM keeps the third and fourth source",
-          result.ok and "FROM m_source AS s, t_kv AS k, m_source_dup AS d WHERE" in sql_of(result),
+          result.ok and "FROM m_source AS s, t_kv AS k, m_source_dup AS d WHERE" in sql_of(result, tight=True),
           result.refusal or result.sql)
 
     # M07: a SET subquery reads the CTE row through the target alias x
@@ -3182,15 +3108,18 @@ def dml_class_checks(tsql, tsql_schema, schemas):
         result = tr("WITH x AS (SELECT TOP 10 * FROM orders ORDER BY order_id) UPDATE x SET total_amount = (SELECT "
                     "SUM(l.line_amount) FROM order_lines l WHERE l.order_id = x.order_id)", target)
         check("M07 keeps the correlation of x.order_id in a SET subquery (%s)" % target,
-              result.ok and want in sql_of(result) and " x_" in sql_of(result), result.refusal or result.sql)
+              result.ok and want in sql_of(result, tight=True) and " x_" in sql_of(result, tight=True),
+              result.refusal or result.sql)
     result = tr("WITH x AS (SELECT id AS k, qty AS v, id AS qty FROM m_target) UPDATE x SET v = (SELECT COUNT(*) FROM "
                 "m_source_dup d WHERE d.id = qty)", "postgres")
     check("a bare CTE name in a SET subquery reads the CTE column (qty = id)",
-          result.ok and "WHERE d.id = x.id" in sql_of(result), result.refusal or result.sql)
+          result.ok and "WHERE d.id = x.id" in sql_of(result, tight=True), result.refusal or result.sql)
 
     # M08, PostgreSQL: an INSERT without a column list, also the INSERT of a MERGE
     for text, want in (("MERGE t_ident AS t USING m_source AS s ON t.qty = s.qty WHEN NOT MATCHED THEN INSERT VALUES "
-                        "(s.val, s.qty);", "R25"),
+                        "(s.val, s.qty);", None),
+                       ("MERGE t_ident AS t USING m_source AS s ON t.qty = s.qty WHEN NOT MATCHED THEN INSERT VALUES "
+                        "(s.id, s.val, s.qty);", "R25"),
                        ("MERGE m_target AS t USING m_source AS s ON t.id = s.id WHEN NOT MATCHED THEN INSERT VALUES "
                         "(s.id, s.val);", "R25"),
                        ("INSERT INTO m_target SELECT id, val FROM m_source", "R25"),
@@ -3199,7 +3128,7 @@ def dml_class_checks(tsql, tsql_schema, schemas):
                        ("INSERT INTO t_ident DEFAULT VALUES", None)):
         result = tr(text, "postgres")
         check("%s -> %s" % (text[:70], want or "runs"),
-              (result.ok and want is None) or (not result.ok and result.refusal.id == want),
+              (result.ok and want is None) or refused(result, rule=want),
               result.refusal or result.sql)
 
     # K05: the computed column stores the SQL Server result type
@@ -3207,14 +3136,14 @@ def dml_class_checks(tsql, tsql_schema, schemas):
             ("CREATE TABLE z9 (Qty decimal(10,3), UnitPrice decimal(10,2), LineTotal AS (Qty * UnitPrice))", "postgres",
              "LineTotal numeric(21,5) GENERATED ALWAYS AS"),
             ("CREATE TABLE z10 (A int, B money, C AS (A - B))", "postgres", "C numeric(19,4) GENERATED ALWAYS AS"),
-            ("CREATE TABLE z11 (A money, B money, C AS (A * B))", "oracle", "C NUMBER(19,4) AS (A * B)"),
+            ("CREATE TABLE z11 (A money, B money, C AS (A * B))", "oracle", "C NUMBER(19,4) AS (CASE WHEN NOT ROUND(A * B, 4) BETWEEN"),
             ("CREATE TABLE z12 (A decimal(10,1), B decimal(5,3), C AS (A + B))", "oracle", "C NUMBER(13,3) AS")):
         result = tr(text, target)
         check("%s on %s declares %s" % (text[:60], target, want.split(" AS")[0]),
-              result.ok and want in sql_of(result), result.refusal or result.sql)
+              result.ok and want in sql_of(result, tight=True), result.refusal or result.sql)
     result = tr("CREATE TABLE z13 (A money, B money, C AS ((A * B) + 1))", "postgres")
     check("money * money inside a larger computed expression is R25",
-          not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+          refused(result), result.refusal or result.sql)
 
     # K02: a type change runs only when the values stay (the K02 table)
     for text, want in (("ALTER TABLE orders ALTER COLUMN discount_pct int", "R25"),
@@ -3224,7 +3153,7 @@ def dml_class_checks(tsql, tsql_schema, schemas):
                        ("ALTER TABLE customers ALTER COLUMN city varchar(80)", None)):
         result = tr(text, "postgres")
         check("%s -> %s" % (text, want or "runs"),
-              (result.ok and want is None) or (not result.ok and result.refusal.id == want),
+              (result.ok and want is None) or refused(result, rule=want),
               result.refusal or result.sql)
 
     # M02: a text literal into a column of another type takes the SQL Server value
@@ -3236,7 +3165,7 @@ def dml_class_checks(tsql, tsql_schema, schemas):
                                ("UPDATE orders SET due_date = '' WHERE order_id = 1", "postgres",
                                 "SET due_date = DATE '1900-01-01'")):
         result = tr(text, target)
-        ok = (not result.ok and result.refusal.id == want) if want == "R25" else (result.ok and want in sql_of(result))
+        ok = refused(result, rule=want) if want == "R25" else (result.ok and want in sql_of(result, tight=True))
         check("%s on %s -> %s" % (text, target, want), ok, result.refusal or result.sql)
 
     # PostgreSQL row locators: ctid repeats in each partition, so the forms compare (tableoid, ctid)
@@ -3249,11 +3178,11 @@ def dml_class_checks(tsql, tsql_schema, schemas):
                        ("UPDATE m_target SET qty = 1 OUTPUT deleted.qty WHERE id = 1",
                         "o_.ctid = n_.ctid AND o_.tableoid = n_.tableoid")):
         result = tr(text, "postgres")
-        check("%s compares (tableoid, ctid)" % text[:60], result.ok and want in sql_of(result),
+        check("%s compares (tableoid, ctid)" % text[:60], result.ok and want in sql_of(result, tight=True),
               result.refusal or result.sql)
     # M04 PostgreSQL: a qualified SET column of UPDATE .. OUTPUT deleted loses its qualifier
     result = tr("UPDATE m_target SET m_target.qty = 1 OUTPUT deleted.qty WHERE id = 1", "postgres")
-    check("OUTPUT deleted with a qualified SET column", result.ok and "SET qty = 1 FROM" in sql_of(result),
+    check("OUTPUT deleted with a qualified SET column", result.ok and "SET qty = 1 FROM" in sql_of(result, tight=True),
           result.refusal or result.sql)
 
 
@@ -3268,9 +3197,6 @@ def dml_input_checks(tsql, tsql_schema, schemas):
     def tr(text, target, **options):
         return tsql.translate(text, tsql.Context(target, "write", dml[target], tsql.Options(**options)))
 
-    def sql_of(result):
-        return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", " ".join((result.sql or "").split())))
-
     # M02: a W01 that another rule raised stays after M02 rewrote a text literal
     original = tsql_literals.l06_warn
 
@@ -3279,25 +3205,22 @@ def dml_input_checks(tsql, tsql_schema, schemas):
         if rc.oracle:
             rc.warn("W01", rule="OTHER", text="a W01 of another rule")
 
-    tsql_literals.l06_warn = warn_too
-    try:
+    with helpers.patched("l06_warn", warn_too, check=check):
         for text, want in (("UPDATE m_target SET qty = '5' WHERE id = 1", "SET QTY = 5 WHERE"),
                            ("UPDATE m_target SET qty = '' WHERE id = 1", "SET QTY = 0 WHERE"),
                            ("MERGE m_target AS t USING m_source AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET "
                             "qty = '7';", "SET QTY = 7")):
             result = tr(text, "oracle")
             check("M02 keeps the W01 of another rule (%s)" % text[:50],
-                  result.ok and want in sql_of(result) and "W01" in {n.id for n in result.warnings},
+                  result.ok and want in sql_of(result, tight=True) and "W01" in {n.id for n in result.warnings},
                   (result.refusal or result.sql, [n.id for n in result.warnings]))
-    finally:
-        tsql_literals.l06_warn = original
 
     # M02: a text literal in parentheses is converted as the bare literal
     for text, target, want in (("UPDATE m_target SET qty = ('') WHERE id = 1", "postgres", "SET qty = 0 WHERE"),
                                ("UPDATE m_target SET qty = (('7')) WHERE id = 2", "oracle", "SET QTY = 7 WHERE"),
                                ("UPDATE orders SET discount_pct = ('') WHERE order_id = 1", "postgres", "R25")):
         result = tr(text, target)
-        ok = (not result.ok and result.refusal.id == want) if want == "R25" else (result.ok and want in sql_of(result))
+        ok = refused(result, rule=want) if want == "R25" else (result.ok and want in sql_of(result, tight=True))
         check("%s on %s -> %s" % (text, target, want), ok, result.refusal or result.sql)
 
     # M02: float takes no blank after the sign (Msg 8114); bit, the int types, decimal and money take it
@@ -3307,14 +3230,13 @@ def dml_input_checks(tsql, tsql_schema, schemas):
                        ("UPDATE orders SET discount_pct = '- 5' WHERE order_id = 1", "SET discount_pct = -5 WHERE"),
                        ("UPDATE orders SET is_priority = '- 1' WHERE order_id = 1", "SET is_priority = TRUE WHERE")):
         result = tr(text, "postgres")
-        ok = (not result.ok and result.refusal.id == want) if want == "R25" else (result.ok and want in sql_of(result))
+        ok = refused(result, rule=want) if want == "R25" else (result.ok and want in sql_of(result, tight=True))
         check("%s -> %s" % (text, want), ok, result.refusal or result.sql)
 
     # K05: Oracle writes no PERSISTED; both targets keep NOT NULL of PERSISTED NOT NULL
     for text, target, want, absent in (
-            ("CREATE TABLE z1 (a int, b int, c AS (a - b) PERSISTED)", "oracle", "c NUMBER(10) AS (a - b))",
-             "PERSISTED"),
-            ("CREATE TABLE z2 (a int, c AS (a * a) PERSISTED NOT NULL)", "oracle", "AS (a * a) NOT NULL)",
+            ("CREATE TABLE z1 (a int, b int, c AS (a - b) PERSISTED)", "oracle", "ELSE a - b END))", "PERSISTED"),
+            ("CREATE TABLE z2 (a int, c AS (a * a) PERSISTED NOT NULL)", "oracle", "ELSE a * a END) NOT NULL)",
              "PERSISTED"),
             ("CREATE TABLE z2 (a int, c AS (a * a) PERSISTED NOT NULL)", "postgres",
              "GENERATED ALWAYS AS ((a * a)) STORED NOT NULL)", None),
@@ -3322,19 +3244,19 @@ def dml_input_checks(tsql, tsql_schema, schemas):
              "STORED NOT NULL PRIMARY KEY)", None)):
         result = tr(text, target)
         check("%s on %s" % (text[:60], target),
-              result.ok and want in sql_of(result) and (absent is None or absent not in sql_of(result)),
-              result.refusal or result.sql)
+              result.ok and want in sql_of(result, tight=True)
+              and (absent is None or absent not in sql_of(result, tight=True)), result.refusal or result.sql)
 
     # K01, K02: smallmoney keeps the SQL Server range; ALTER COLUMN to smallmoney is R25
     for target, want in (("oracle", "a NUMBER(10,4) CHECK (a BETWEEN -214748.3648 AND 214748.3647)"),
                          ("postgres", "a numeric(10,4) CHECK (a BETWEEN -214748.3648 AND 214748.3647)")):
         result = tr("CREATE TABLE z4 (a smallmoney)", target)
         check("a smallmoney column on %s has the range CHECK" % target,
-              result.ok and want in sql_of(result), result.refusal or result.sql)
+              result.ok and want in sql_of(result, tight=True), result.refusal or result.sql)
     for text in ("ALTER TABLE orders ALTER COLUMN total_amount smallmoney",
                  "ALTER TABLE order_lines ALTER COLUMN discount smallmoney"):
         result = tr(text, "postgres")
-        check("%s -> R25" % text, not result.ok and result.refusal.id == "R25", result.refusal or result.sql)
+        check("%s -> R25" % text, refused(result), result.refusal or result.sql)
 
     # K01, Oracle: a text size over the STANDARD limit is R25 with the size that fits
     for text, want in (("CREATE TABLE z5 (a nvarchar(4000))", "R25"), ("CREATE TABLE z5 (a varchar(8000))", "R25"),
@@ -3343,8 +3265,7 @@ def dml_input_checks(tsql, tsql_schema, schemas):
                        ("CREATE TABLE z5 (a nvarchar(2000), b varchar(4000), c nchar(1000), d char(2000))", None)):
         result = tr(text, "oracle")
         check("%s on Oracle -> %s" % (text, want or "runs"),
-              (result.ok and want is None) or (not result.ok and result.refusal.id == want
-                                               and "MAX_STRING_SIZE" in result.refusal.message),
+              (result.ok and want is None) or refused(result, "MAX_STRING_SIZE", want),
               result.refusal or result.sql)
     result = tr("CREATE TABLE z5 (a nvarchar(4000))", "postgres")
     check("nvarchar(4000) runs on PostgreSQL", result.ok, result.refusal or result.sql)
@@ -3352,18 +3273,28 @@ def dml_input_checks(tsql, tsql_schema, schemas):
     # the M08 operand types of the batch: the Oracle blank guard of the query rules (NVL2(x, NVL(RTRIM(x), ' '),
     # NULL), meta tsql_rtrim) is a T02 wrapper, so a typed text column under it is typed
     from tsql_translator import tsql_dml
+    from tsql_translator import tsql_writes
     guard = tsql_dml.exp.Anonymous(this="NVL2", expressions=[
         tsql_dml.exp.column("val"), tsql_dml.exp.Anonymous(this="NVL", expressions=[
             tsql_dml.exp.Anonymous(this="RTRIM", expressions=[tsql_dml.exp.column("val")]),
             tsql_dml.exp.Literal.string(" ")]), tsql_dml.exp.Null()])
     guard.meta["tsql_rtrim"] = True
-    inner = tsql_dml._strip_wrappers(tsql_dml.exp.Upper(this=guard))
+    inner = tsql_writes._strip_wrappers(tsql_dml.exp.Upper(this=guard))
     check("M08: the Oracle blank guard of T02 is a wrapper (the operand under it is read)",
           isinstance(inner, tsql_dml.exp.Column) and inner.name == "val", inner.sql())
 
 
+UNIT_CHECKS = (
+    api_checks, prepass_checks, variable_checks, review_checks, lane_checks, reported_checks, decision_table_checks,
+    chain_checks, value_form_checks, select_assign_checks, value_checks, float_constant_checks, bit_variable_checks,
+    h_checks, funcs_review_checks, funcs_class_checks, funcs_derived_checks, dml_review_checks, dml_class_checks,
+    dml_input_checks, k_checks, core_checks, write_review_checks, build_review_checks, union_type_checks,
+    determinism_check, thread_check, median_check, write_catalogue_check)
+
+
 def version_guard(tsql):
     import sqlglot
+    from tsql_translator import _contract
     real = sqlglot.__version__
     try:
         sqlglot.__version__ = "30.24.0"
@@ -3373,7 +3304,7 @@ def version_guard(tsql):
         try:
             tsql.translate("SELECT 1 AS a", tsql.Context("oracle", "read", None, tsql.Options()))
             check("version guard: translate() raises Unavailable", False)
-        except tsql.Unavailable:
+        except _contract.Unavailable:
             check("version guard: translate() raises Unavailable", True)
     finally:
         sqlglot.__version__ = real
@@ -3396,10 +3327,9 @@ def corpus_structure_checks():
     """Static checks of the corpus and its tools, so that two defects of the merged
     batch cannot come back: (1) a SQL Server error of a corpus reference, or a declared ``known_error``, that the
     engine harness cannot class (check_tsql_engines.ERROR_CLASSES): two errors of no common class FAIL, so every
-    error that a target must match needs a class; (2) a case file ``tools/*_cases.json`` that the corpus tool does
-    not load, or a corpus case that a rebuild of the corpus (tools/tsql_corpus_from_probe.py) would drop."""
-    import importlib.util
-    import check_tsql_engines as engines
+    error that a target must match needs a class; (2) two cases with one id, a second copy of the cases
+    in tools/, or extras files that do not hold the extras of tests/tsql_fixture/extras_source.py."""
+    engines = helpers.tool("check_tsql_engines")
     names = {name for name, _, _, _ in engines.ERROR_CLASSES} | {"syntax"}
     unclassed, undeclared = collections.defaultdict(list), []
     for category in CATEGORIES:
@@ -3423,89 +3353,64 @@ def corpus_structure_checks():
     check("corpus: every SQL Server error that a running target must match has a class in ERROR_CLASSES",
           not unclassed, {k: v[:3] for k, v in sorted(unclassed.items())})
     check("corpus: every known_error is a class of ERROR_CLASSES (or syntax)", not undeclared, undeclared[:5])
+    stale = corpus_digest.stale(load_corpus(CATEGORIES))
+    check("corpus: every digest of corpus_digest.json belongs to a case and a target that must translate", not stale,
+          stale[:5])
 
-    spec = importlib.util.spec_from_file_location("tsql_corpus_from_probe",
-                                                  str(TOOL_DIR / "tools" / "tsql_corpus_from_probe.py"))
-    tool = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tool)
-    loaded = {path.resolve() for path in tool.case_files()}
-    present = {path.resolve() for path in (TOOL_DIR / "tools").glob("*_cases.json")
-               if path.name not in tool.CASE_INPUTS}
-    check("corpus tool: every tools/*_cases.json is loaded (case_files), but the inputs of a case tool (CASE_INPUTS)",
-          present <= loaded, sorted(p.name for p in present - loaded))
-    files = {path.name for path in loaded}
-    lost = collections.defaultdict(list)
-    for category in CATEGORIES:
-        with open(CORPUS / ("%s.json" % category), encoding="utf-8") as handle:
-            doc = json.load(handle)
-        kept = tuple("%s/%s" % (category, prefix) for prefix in tool.kept_prefixes(category))
-        for case in doc["cases"]:
-            source = (case.get("probe") or {}).get("file")
-            if source == "%s.json" % category or source in files or (kept and case["id"].startswith(kept)):
-                continue
-            lost[source].append(case["id"])
-    check("corpus tool: a rebuild keeps every corpus case (a probe case, a case of a case file or a case of a "
-          "CORPUS_WRITERS tool)", not lost, {str(k): v[:3] for k, v in lost.items()})
-    registered = tool.registered_rules()
-    waiting = []
-    for category in CATEGORIES:
-        with open(CORPUS / ("%s.json" % category), encoding="utf-8") as handle:
-            for case in json.load(handle)["cases"]:
-                waiting += ["%s %s" % (case["id"], t) for t in TARGETS
-                            if tool.owner_merged((case["expect"].get(t) or {}).get("skip"), registered)]
-    check("corpus: no case skips a target for an owner whose rules are merged", not waiting,
-          waiting[:5])
-    inputs = sorted(name for name in tool.CASE_INPUTS if (TOOL_DIR / "tools" / name).exists())
-    finish_ids = {c["id"] for c in json.loads(tool.FINISH_CASES.read_text(encoding="utf-8"))["cases"]}
-    missing = {name: [c["id"] for c in json.loads((TOOL_DIR / "tools" / name).read_text(encoding="utf-8"))["cases"]
-                      if c["id"] not in finish_ids][:3] for name in inputs}
-    check("corpus tool: the cases of every case-tool input (CASE_INPUTS) are in the finish case file",
-          not any(missing.values()), missing)
+    corpus_cases = helpers.tool("corpus_cases")
+    ids = [case["id"] for category in CATEGORIES for case in corpus_cases.load(category)["cases"]]
+    seen = set()
+    twice = [cid for cid in ids if cid in seen or seen.add(cid)]
+    check("corpus: every case has its own id", not twice, twice[:5])
+    known = {"tsql_v01_fuzz_cases.json"}
+    present = {path.name for path in (TOOL_DIR / "tools").glob("*_cases.json")}
+    check("corpus: no case file beside the corpus but the input of the matrix tool", present == known,
+          sorted(present ^ known))
 
-    # the fixture SQL and catalogue that a rebuild writes (a rebuild dropped the order_notes block of P4,
-    # the loc_part table of P5 and the identity flags of the dml catalogue): the extras of the tool itself always,
-    # the whole output when the probe folder is here
+    source = helpers.tool("tsql_fixture.extras_source")
+
     def blocks(text):
         return [b for b in text.split("\n/\n") if b.strip()]
 
     extras = TOOL_DIR / "tests" / "tsql_fixture" / "extras"
     wrong = []
     for engine in ("mssql", "postgres", "oracle"):
-        want = tool.extras_text("query", engine, tool.P4_QUERY_EXTRAS.get(engine, []) + tool.QUERY_EXTRAS[engine])
+        want = source.extras_text("query", engine, source.ORDER_NOTES_EXTRAS[engine] + source.QUERY_EXTRAS[engine])
         if (extras / ("query.%s.sql" % engine)).read_text(encoding="utf-8") != want:
             wrong.append("query.%s.sql" % engine)
-        for category, added in (("dates", tool.DATES_EXTRAS), ("dml", tool.P5_DML_EXTRAS)):
+        for category, added in (("dates", source.DATES_EXTRAS), ("dml", source.DML_EXTRAS)):
             have = blocks((extras / ("%s.%s.sql" % (category, engine))).read_text(encoding="utf-8"))
-            tail = blocks(tool.extras_text(category, engine, added.get(engine, [])))[1:]
+            tail = blocks(source.extras_text(category, engine, added[engine]))[1:]
             if have[-len(tail):] != tail:
                 wrong.append("%s.%s.sql" % (category, engine))
-    check("corpus tool: the extras files hold the extras of the tool (QUERY_EXTRAS with P4_QUERY_EXTRAS, "
-          "DATES_EXTRAS and P5_DML_EXTRAS at the end)", not wrong, wrong)
-    import sqlglot
-    if tool.PROBE.is_dir() and sqlglot.__version__ == "30.23.0":
-        changed = [relative for relative, text in tool.fixture_files(tool.PROBE, sqlglot).items()
-                   if (TOOL_DIR / "tests" / relative).read_text(encoding="utf-8") != text]
-        check("corpus tool: a rebuild writes the fixture SQL and schema_fixture.json of the repository unchanged",
-              not changed, changed)
-    else:
-        print("NOTE  corpus tool: no probe folder %s (or not sqlglot 30.23.0): the fixture rebuild is not compared"
-              % tool.PROBE)
+    check("corpus: the extras files hold the extras of extras_source.py (the query file only these, the dates and dml "
+          "files at the end)", not wrong, wrong)
+
+
+V01_ROOTS = ("_assign", "_inline_variables", "_reduce_select_assign", "_v01_sources")
 
 
 def static_substitution_check():
     """A variable value that is an expression went into the SQL with no parentheses ((x - 1) * 2
-    became x - 1 * 2). Every substitution of the V01 functions of tsql.py (from _assign to the V01 constants) must go
-    through _v01_put, which wraps a value that is not atomic: the only AST replace there is the one in _v01_put."""
-    text = (TOOL_DIR / "tsql_translator" / "tsql.py").read_text(encoding="utf-8")
-    start = text.index("    def _assign(var, value")
-    end = text.index("    # -- V01 constants")
-    first = text[:start].count("\n") + 1
-    calls = [(first + i, line.strip()) for i, line in enumerate(text[start:end].splitlines())
-             if re.search(r"\b\w+\.replace\(", line)]
-    check("B static K1: every substitution of a value in the V01 functions goes through _v01_put (%d replace call(s))"
-          % len(calls), [c[1] for c in calls] == ["old.replace(new)"], calls)
-    body = text[text.index("    def _v01_put("):text.index("    def _v01_put(") + 400]
-    check("B static K1: _v01_put wraps the value with _v01_atom", "new = _v01_atom(value)" in body, body[:200])
+    became x - 1 * 2). Every substitution of the V01 functions (V01_ROOTS and the functions of their module that they
+    reach) must go through _v01_put, which wraps a value that is not atomic: the only AST replace there is the one in
+    _v01_put."""
+    found = source_index.reached(V01_ROOTS)
+    calls = [(name, ast.unparse(call)) for name, nodes in sorted(found.items()) for node in nodes
+             for call in ast.walk(node) if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+             and call.func.attr == "replace" and len(call.args) == 1 and not call.keywords]
+    check("B static: every substitution of a value in the V01 functions goes through _v01_put (%d replace call(s))"
+          % len(calls), set(V01_ROOTS) <= set(found) and [name for name, _ in calls] == ["_v01_put"],
+          calls or sorted(set(V01_ROOTS) - set(found)))
+    put = found["_v01_put"][0] if "_v01_put" in found else ast.Module(body=[], type_ignores=[])
+    wrapped = {target.id for node in ast.walk(put) if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+               and ast.unparse(node.value.func).rsplit(".", 1)[-1] == "_v01_atom" for target in node.targets
+               if isinstance(target, ast.Name)}
+    placed = {call.args[0].id for call in ast.walk(put) if isinstance(call, ast.Call) and call.args
+              and isinstance(call.func, ast.Attribute) and call.func.attr == "replace"
+              and isinstance(call.args[0], ast.Name)}
+    check("B static: _v01_put wraps the value with _v01_atom", bool(placed) and placed <= wrapped,
+          ast.unparse(put)[:200])
 
 
 def write_conversion_check():
@@ -3515,41 +3420,38 @@ def write_conversion_check():
     column mark (tools/tsql_write_matrix.py) gives every target of its converted column the decision of a conversion (a
     decimal into a text column, X09; a date text under SET DATEFORMAT dmy into datetime, L01), read from the targets
     that
-    ``tsql_expr.assignment_slots`` finds without ``write_values``. Mutation: a ``write_values`` that misses values
+    ``tsql_assign.assignment_slots`` finds without ``write_values``. Mutation: a ``write_values`` that misses values
     (no list; the last group dropped; the second and later rows or branches dropped; nothing for a DISTINCT source)
     makes every write whose list changed a refusal (R25 of the coverage check), never a translation. Shapes: the
     INSERT, UPDATE and MERGE forms with a decimal into a text column translate with a decision on every target, or
     are refused by a rule (not by the coverage check). Corpus: no write case of the corpus is refused by the coverage
     check."""
-    dates = (TOOL_DIR / "tsql_translator" / "tsql_dates.py").read_text(encoding="utf-8")
-    expr = (TOOL_DIR / "tsql_translator" / "tsql_expr.py").read_text(encoding="utf-8")
-    core = (TOOL_DIR / "tsql_translator" / "tsql.py").read_text(encoding="utf-8")
-
-    def body(text, name):
-        start = text.index("\ndef %s(" % name)
-        end = text.find("\ndef ", start + 1)
-        return text[start:end if end > 0 else len(text)]
-    gone = [name for name in ("_insert_pairs", "_insert_column_values", "x09_into_text") if "def %s(" % name in expr]
-    gone += [name for name in ("_insert_select", "_insert_column") if "def %s(" % name in dates]
+    gone = [name for name in ("_insert_pairs", "_insert_column_values", "x09_into_text", "_insert_select",
+                              "_insert_column") if not helpers.absent(name)]
     check("B static W: no other reader of INSERT / MERGE values is left", not gone,
           gone)
-    context = body(dates, "_literal_context")
+    context = list(ast.walk(source_index.function("_literal_context")))
+    marks = {node.value for node in context if isinstance(node, ast.Constant)} & {"tsql_write_column"}
+    classes = {node.attr for node in context if isinstance(node, ast.Attribute)} & {"Values"}
     check("B static W: the L01 write context of an INSERT value reads the tsql_write_column mark",
-          'meta_get("tsql_write_column")' in context and "exp.Values" not in context, context[-600:])
-    pipeline = core[core.index("    def _pipeline("):]
-    order = [pipeline.find(call) for call in ("tsql_expr.assign_conversion(root, rc)",
-                                              "tsql_expr.assign_coverage(root, rc)",
-                                              "walk(root, tsql_expr.once_rules(P8_RULES, rc), rc)",
-                                              "walk(root, tsql_expr.once_rules(P12_RULES, rc), rc)",
-                                              "tsql_expr.final_write_check(root, rc)", "root.sql(dialect=dialect")]
+          marks and not classes, (marks, classes))
+    order = ("assign_conversion", "assign_coverage", "walk P8_RULES", "walk P12_RULES", "final_write_check",
+             source_index.GENERATOR)
+    steps = source_index.pipeline(order)
+    wrong = source_index.order_problems(steps, (order,), ())
     check("B static W: tsql.py calls assign_conversion, assign_coverage, the walks (each rule counted for the random "
           "values of a write: once_rules), final_write_check, the generator in this order",
-          0 <= order[0] and order == sorted(order), order)
-    walks = re.findall(r"walk\(root, ([^\n]*), rc\)", pipeline[:pipeline.find("tsql_expr.final_write_check(")])
+          not wrong, wrong)
+    names = [step.name for step in steps]
+    walks = [step.call for step in steps[:names.index("final_write_check")] if step.name.startswith("walk ")]
+    plain = [ast.unparse(call) for call in walks if len(call.args) < 2 or not isinstance(call.args[1], ast.Call)
+             or ast.unparse(call.args[1].func).rsplit(".", 1)[-1] != "once_rules"]
     check("B static W: every rule walk of P8 to P12 goes through once_rules",
-          len(walks) == 5 and all(w.startswith("tsql_expr.once_rules(P") for w in walks), walks)
+          len(walks) == 6 and not plain, plain or len(walks))
     from tsql_translator import tsql
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_rules
+    from tsql_translator import tsql_assign
+    from tsql_translator import tsql_convert
     from tsql_translator import tsql_schema
     sys.path.insert(0, str(TOOL_DIR / "tools"))
     import tsql_write_matrix as matrix
@@ -3558,24 +3460,22 @@ def write_conversion_check():
     contexts = {t: tsql.Context(target=t, mode="write", schema=tsql_schema.build(docs[t]), options=tsql.Options())
                 for t in TARGETS}
     seen = []
-    coverage = tsql_expr.assign_coverage
+    coverage = tsql_assign.assign_coverage
 
     def recording(root, rc):
         seen.append([(c.name.lower() if c is not None else None, n.meta_get("tsql_assign"))
-                     for c, n, _, _ in tsql_expr.assignment_slots(root, rc)])
+                     for c, n, _, _ in tsql_assign.assignment_slots(root, rc)])
         return coverage(root, rc)
 
-    def slots(text, target):
-        del seen[:]
-        tsql_expr.assign_coverage = recording
-        try:
-            result = tsql.translate(text, contexts[target])
-        finally:
-            tsql_expr.assign_coverage = coverage
-        return result, (seen[0] if seen else [])
-
-    def coverage_refusal(result):
-        return not result.ok and result.refusal.id == "R25" and "(write coverage:" in result.refusal.message
+    def slots(found):
+        out = []
+        with helpers.patched("assign_coverage", recording, check=check):
+            for text in found:
+                for target in TARGETS:
+                    del seen[:]
+                    result = tsql.translate(text, contexts[target])
+                    out.append((text, target, result, seen[0] if seen else []))
+        return out
 
     texts = []
     for syntax, template, alias, _, values_only in matrix.SYNTAXES:
@@ -3587,21 +3487,20 @@ def write_conversion_check():
         texts.append((syntax, "X09", template.replace("{t}", "t_vc40").replace("{v}", "0.50").replace("{w}", "0.25"),
                       "t_vc40"))
     missed = []
-    for syntax, rule, text, column in texts:
-        for target in TARGETS:
-            result, found = slots(text, target)
-            mine = [how for name, how in found if name == column]
-            if not result.ok and result.refusal.id == "R25" and "the conversion table refuses it" in \
-                    result.refusal.message:
-                continue
-            if not result.ok or not mine or any(how not in ("cast", "later") for how in mine):
-                missed.append((syntax, rule, target, result.refusal and result.refusal.id, found))
+    forms = {text: (syntax, rule, column) for syntax, rule, text, column in texts}
+    for text, target, result, found in slots(forms):
+        syntax, rule, column = forms[text]
+        mine = [how for name, how in found if name == column]
+        if refused(result, tsql_convert.UNTESTED):
+            continue
+        if not result.ok or not mine or any(how not in ("cast", "later") for how in mine):
+            missed.append((syntax, rule, target, result.refusal and result.refusal.id, found))
     check("B static W: every target of the converted column of each write syntax of the write matrix has the "
           "decision of a conversion (X09, L01), or the refusal of the measured conversion table, on both targets (%d "
           "syntaxes)"
           % (len(matrix.SYNTAXES) + len(matrix.PAIR_SYNTAXES)), not missed, missed[:4])
 
-    original = tsql_expr.write_values
+    original = tsql_assign.write_values
 
     def no_list(stmt, rc):
         return []
@@ -3617,30 +3516,28 @@ def write_conversion_check():
         if source is not None and any(s.args.get("distinct") for s in source.find_all(tsql.exp.Select)):
             return []
         return original(stmt, rc)
-    survived = []
+    survived, unseen = [], []
     for name, mutant in (("no list", no_list), ("last group dropped", last_dropped),
                          ("first row or branch only", first_rows_only), ("nothing for DISTINCT", no_distinct)):
-        for syntax, rule, text, column in texts:
-            for target in TARGETS:
-                lists = []
+        lists = []
 
-                def spy(stmt, rc, mutant=mutant):
-                    full, cut = original(stmt, rc), mutant(stmt, rc)
-                    lists.append(sum(len(g.values) for g in full) != sum(len(g.values) for g in cut))
-                    return cut
-                tsql_expr.write_values = spy
-                try:
+        def spy(stmt, rc, mutant=mutant, lists=lists):
+            full, cut = original(stmt, rc), mutant(stmt, rc)
+            lists.append(sum(len(g.values) for g in full) != sum(len(g.values) for g in cut))
+            return cut
+        with helpers.patched("write_values", spy, check=check):
+            for syntax, rule, text, column in texts:
+                for target in TARGETS:
+                    del lists[:]
                     result = tsql.translate(text, contexts[target])
-                finally:
-                    tsql_expr.write_values = original
-                if lists and lists[0] and not coverage_refusal(result):
-                    survived.append((name, syntax, rule, target, result.ok, result.refusal and result.refusal.id))
+                    if not lists:
+                        unseen.append((name, syntax, rule, target, result.ok, result.refusal and result.refusal.id))
+                    elif lists[0] and not coverage_refusal(result):
+                        survived.append((name, syntax, rule, target, result.ok, result.refusal and result.refusal.id))
     check("B static W: a write_values that misses values (no list, the last group, the later rows or branches, a "
-          "DISTINCT source) is refused by the coverage check in every write syntax, never translated", not survived,
-          survived[:6])
+          "DISTINCT source) is refused by the coverage check in every write syntax, never translated",
+          not survived and not unseen, (survived[:6], unseen[:6]))
 
-    from tsql_translator import tsql_dates
-    from tsql_translator import tsql_dml
     converted = {
         "_into_text": ("UPDATE w_matrix SET t_vc40 = s_dec WHERE id = 1",
                        "INSERT INTO w_matrix (id, t_vc40) SELECT 9, s_dec FROM w_matrix WHERE id = 1",
@@ -3661,18 +3558,18 @@ def write_conversion_check():
                        "'6f9619ff-8b86-d011-b42d-00c04fc964ff')"),
     }
     later = {
-        tsql_expr.x06_into_int: ("INSERT INTO w_matrix (id, t_int) VALUES (9, 2.7), (10, 1.2)",
+        "x06_into_int": ("INSERT INTO w_matrix (id, t_int) VALUES (9, 2.7), (10, 1.2)",
                                  "INSERT INTO w_matrix (id, t_ti) VALUES (9, 1.5), (10, 2)"),
-        tsql_expr.x15_into_bit: ("UPDATE w_matrix SET t_bit = 2 WHERE id = 1",
+        "x15_into_bit": ("UPDATE w_matrix SET t_bit = 2 WHERE id = 1",
                                  "INSERT INTO w_matrix (id, t_bit) VALUES (9, 2)",
                                  "UPDATE w_matrix SET t_bit = s_dec WHERE id = 1",
                                  "INSERT INTO w_matrix (id, t_bit) SELECT 9, 'true'"),
-        tsql_dates.l01_literal: ("SET DATEFORMAT dmy; INSERT INTO w_matrix (id, t_dtm) VALUES (9, '2030-05-01')",
+        "l01_literal": ("SET DATEFORMAT dmy; INSERT INTO w_matrix (id, t_dtm) VALUES (9, '2030-05-01')",
                                  "SET DATEFORMAT dmy; UPDATE w_matrix SET t_dtm = '2030-05-01' WHERE id = 1",
                                  "SET DATEFORMAT dmy; INSERT INTO w_matrix (id, t_dtm) SELECT 9, '2030-05-01'"),
-        tsql_dml.m02_text_values: ("UPDATE w_matrix SET t_int = '' WHERE id = 1",
+        "m02_text_values": ("UPDATE w_matrix SET t_int = '' WHERE id = 1",
                                    "INSERT INTO w_matrix (id, t_mon) VALUES (9, '')"),
-        tsql_dml.m02_values_types: ("INSERT INTO w_matrix (id, t_vc40) VALUES (9, 1.5), (10, 2)",),
+        "m02_values_types": ("INSERT INTO w_matrix (id, t_vc40) VALUES (9, 1.5), (10, 2)",),
     }
 
     def same(a, b):
@@ -3681,41 +3578,19 @@ def write_conversion_check():
     def noop(node, rc):
         return None
     passed, idle = [], []
-    for name, texts in converted.items():
-        real = getattr(tsql_expr, name)
-        caught = 0
-        for text in texts:
-            for target in TARGETS:
-                wanted = tsql.translate(text, contexts[target])
-                setattr(tsql_expr, name, lambda *args, **kwargs: False)
-                try:
-                    result = tsql.translate(text, contexts[target])
-                finally:
-                    setattr(tsql_expr, name, real)
-                caught += coverage_refusal(result)
-                if not coverage_refusal(result) and not same(result, wanted):
-                    passed.append((name, text[:60], target, result.ok, result.refusal and result.refusal.id))
-        if not caught:
+    mutants = [(name, texts, lambda *args, **kwargs: False) for name, texts in converted.items()]
+    mutants += [(name, texts, noop) for name, texts in later.items()]
+    for name, texts, mutant in mutants:
+        pairs = [(text, target) for text in texts for target in TARGETS]
+        wanted = [tsql.translate(text, contexts[target]) for text, target in pairs]
+        with helpers.patched(name, mutant, check=check):
+            found = [tsql.translate(text, contexts[target]) for text, target in pairs]
+        caught = [coverage_refusal(result) for result in found]
+        passed += [(name, text[:60], target, result.ok, result.refusal and result.refusal.id)
+                   for (text, target), result, want, seen_by in zip(pairs, found, wanted, caught)
+                   if not seen_by and not same(result, want)]
+        if not any(caught):
             idle.append(name)
-    steps = ("P8_RULES", "P9_RULES", "P12_RULES")
-    for fn, texts in later.items():
-        caught = 0
-        for text in texts:
-            for target in TARGETS:
-                wanted = tsql.translate(text, contexts[target])
-                saved = {step: getattr(tsql, step) for step in steps}
-                try:
-                    for step, rules in saved.items():
-                        setattr(tsql, step, [dataclasses.replace(r, fn=noop) if r.fn is fn else r for r in rules])
-                    result = tsql.translate(text, contexts[target])
-                finally:
-                    for step, rules in saved.items():
-                        setattr(tsql, step, rules)
-                caught += coverage_refusal(result)
-                if not coverage_refusal(result) and not same(result, wanted):
-                    passed.append((fn.__name__, text[:60], target, result.ok, result.refusal and result.refusal.id))
-        if not caught:
-            idle.append(fn.__name__)
     check("B static W: a conversion function that returns early (_into_text, _into_typed, _into_uuid) or a later rule "
           "that does nothing (X06, X15, L01, M02) leaves a value without a decision, and the write is refused by the "
           "coverage check; "
@@ -3759,33 +3634,18 @@ def write_conversion_check():
          "WHEN MATCHED THEN UPDATE SET t_vc40 = 0.50;", True),
     )
     wrong = []
-    for text, runs in shapes:
-        for target in TARGETS:
-            result, found = slots(text, target)
-            column = "v" if "t_alt" in text else "t_vc40"
-            decided = [how for name, how in found if name == column]
-            ok = (result.ok and decided and all(how in ("cast", "later") for how in decided)) if runs else (
-                not result.ok and not coverage_refusal(result))
-            if not ok:
-                wrong.append((text[:60], target, result.refusal and (result.refusal.id, result.refusal.message[:80]),
-                              found))
+    runs = dict(shapes)
+    for text, target, result, found in slots(runs):
+        column = "v" if "t_alt" in text else "t_vc40"
+        decided = [how for name, how in found if name == column]
+        ok = (result.ok and decided and all(how in ("cast", "later") for how in decided)) if runs[text] else (
+            not result.ok and internal_refusal(result) is None)
+        if not ok:
+            wrong.append((text[:60], target, result.refusal and (result.refusal.id, result.refusal.message[:80]),
+                          found))
     check("B static W: the INSERT, UPDATE and MERGE shapes (VALUES, SELECT, set operations, DISTINCT, TOP, ORDER BY, "
           "*, CTE, no column list, OUTPUT, UPDATE FROM, a CTE target, +=, every MERGE clause) decide every target or "
           "are refused by their rule (%d shapes)" % len(shapes), not wrong, wrong[:4])
-
-    schemas = load_schemas(tsql_schema)
-    refused = []
-    for case in load_corpus(CATEGORIES):
-        if case["mode"] != "write":
-            continue
-        for target in TARGETS:
-            if case_schema(schemas, case, target) is None:
-                continue
-            result = translate_case(tsql, schemas, case, target, frozenset())
-            if coverage_refusal(result):
-                refused.append((case["id"], target, result.refusal.message[:120]))
-    check("B static W: no write case of the corpus is refused by the coverage check (every target decided)",
-          not refused, refused[:5])
 
     import sqlglot
     from tsql_translator import tsql_base
@@ -3799,37 +3659,35 @@ def write_conversion_check():
         return sexp.Update(this=root.this.copy(), expressions=[raw_eq], where=root.args.get("where"))
     raw_update.__name__ = "raw_update"
     passed = []
-    saved = tsql.P12_RULES
     for wrapped in (True, False):
         rule = tsql_base.Rule("M99", tsql_dml.keeps_check(raw_update) if wrapped else raw_update, modes=("write",),
                               name="a rule that builds its own SET value")
-        try:
-            tsql.P12_RULES = saved + [rule]
+        with helpers.patched("P12_RULES", list(tsql_rules.P12_RULES) + [rule], check=check):
             for target in TARGETS:
                 result = tsql.translate("UPDATE w_matrix SET t_int = 2.7 WHERE id = 1", contexts[target])
                 if not coverage_refusal(result):
-                    passed.append((wrapped, target, result.ok, " ".join((result.sql or "").split())[:80]))
-        finally:
-            tsql.P12_RULES = saved
+                    passed.append((wrapped, target, result.ok, sql_of(result)[:80]))
     check("B static W: a P12 rule that builds a new SET value (t_int = 2.7, no conversion) is refused by the final "
           "slot check, also when keeps_check wraps it", not passed, passed)
 
 
 def static_group_checks():
-    """The static checks of the G0 interfaces and of the build groups GA to GG,
-    one module per group in ``tests/static_checks`` (its registry runs them in group order; each group also runs
-    alone with ``tests/static_checks/run.py``)."""
-    if str(TOOL_DIR / "tests") not in sys.path:
-        sys.path.insert(0, str(TOOL_DIR / "tests"))
-    import static_checks
+    """The static checks of every group of ``static_checks.GROUPS``, one module per group in ``tests/static_checks``
+    (each group also runs alone with ``tests/static_checks/run.py``)."""
     static_checks.run(check)
 
 
-def part_b():
-    static_substitution_check()
-    write_conversion_check()
-    static_group_checks()
-    corpus_structure_checks()
+def run_all(prefix, functions):
+    for name, function in functions.items():
+        try:
+            function()
+        except Exception:
+            check("%s%s ran to its end" % (prefix, name), False, traceback.format_exc()[-600:])
+
+
+STRUCTURE_CHECKS = (static_substitution_check, write_conversion_check, corpus_structure_checks)
+PARTS = {"a": ("corpus", "units"), "corpus": ("corpus",), "units": ("units",), "b": ("groups", "structure"),
+         "structure": ("structure",), "all": ("corpus", "units", "groups", "structure")}
 
 
 # -- main ----------------------------------------------------------------------------------------------------------
@@ -3837,12 +3695,11 @@ def part_b():
 def main(argv=None):
     global verbose
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--part", choices=("a", "b", "all"), default="all")
+    parser.add_argument("--part", choices=tuple(PARTS), default="all")
     parser.add_argument("--category", action="append", choices=CATEGORIES)
     parser.add_argument("--only", help="case ids (category/id or id), comma-separated")
     parser.add_argument("--rule", help="only the cases that carry a rule id with this prefix (N06, Q, R16)")
     parser.add_argument("--disable-rule", action="append", help="negative control: rule or refusal id to skip")
-    parser.add_argument("--gate", action="store_true", help="a null golden translation is a FAIL")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--fake-sqlglot-version", help="negative control NC9: pretend this sqlglot version")
     args = parser.parse_args(argv)
@@ -3859,14 +3716,16 @@ def main(argv=None):
     # the run-time provenance of the checks (off in the default path), and the fast walks of a translation for the
     # checks that call the rules outside one
     with tsql_owner.instrumented(), tsql_base.walks():
-        if args.part in ("a", "all"):
-            cases, schemas, serial = part_a_corpus(tsql, tsql_schema, args)
-            if not args.only and not args.rule and not args.disable_rule:
-                unit_checks(tsql, tsql_schema, schemas, cases, serial)
-                version_guard(tsql)
-        if args.part in ("b", "all"):
-            sys.path.insert(0, str(TOOL_DIR / "tests"))
-            part_b()
+        parts = PARTS[args.part]
+        if "corpus" in parts:
+            part_a_corpus(tsql, tsql_schema, args)
+        if "units" in parts and not (args.only or args.rule or args.disable_rule):
+            run_all("", {unit.__name__: functools.partial(run_unit, unit) for unit in UNIT_CHECKS})
+            version_guard(tsql)
+        if "groups" in parts:
+            static_group_checks()
+        if "structure" in parts:
+            run_all("B static: ", {function.__name__: function for function in STRUCTURE_CHECKS})
     not_run = getattr(sys.modules.get("static_checks"), "NOT_RUN", None)
     if not_run:
         print("NOT RUN: %d check(s) did not run in this environment (no PASS): %s" % (len(not_run), "; ".join(not_run)))

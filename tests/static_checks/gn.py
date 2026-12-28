@@ -1,20 +1,13 @@
-"""Static checks of group gn (no engine, no database).
+"""Static checks of exact numbers and real arithmetic: the rounding of a large float, real beside int, decimal and
+float, the number functions of money and bit, PERCENTILE_CONT in binary64, the Oracle NUMBER fetch, and the source of
+a derived datetimeoffset. No engine, no database.
 """
 
 import re
-import sys
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _expr_module(env):
-    path = str(env.tool_dir)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    from tsql_translator import tsql_expr
-    return tsql_expr
+from . import source_index
+from .helpers import flat, refused, sql_of, tool
+from .source_index import calls_of
 
 
 def exact_big(env):
@@ -24,27 +17,27 @@ def exact_big(env):
     17 significant digits as SQL Server writes it (STR(POWER(2E0, 57), 25) is 144115188075855870
     TO_CHAR EEEE digits of every STR value on PostgreSQL)."""
     from sqlglot import exp
-    expr = _expr_module(env)
-    oracle = _flat(expr.exact_round_oracle(exp.column("x"), 4).sql(dialect="oracle"))
+    from tsql_translator import tsql_numbers
+    oracle = flat(tsql_numbers.exact_round_oracle(exp.column("x"), 4).sql(dialect="oracle"))
     env.check("oracle: the exact round of |x| >= 2^52 reads the exact integer",
               "WHEN ABS(x) >= 4503599627370496 THEN ROUND(CAST(x / POWER(2D, FLOOR(LOG(2, ABS(x))) - 53) AS NUMBER) * "
               "POWER(2, CAST(FLOOR(LOG(2, ABS(x))) - 53 AS NUMBER)), 4)" in oracle, oracle)
     env.check("oracle: 0 and the tiny values round as they are",
               "WHEN x = 0 OR ABS(x) < 1E-100 THEN ROUND(CAST(x AS NUMBER), 4)" in oracle, oracle)
     result = env.translate("SELECT ROUND(CAST(4503599627370497 AS float), 0) AS v", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: ROUND(float of 2^52 and up, n) reads the exact integer", result.ok
               and ">= 4503599627370496 THEN ROUND( CAST(CAST(CAST(4503599627370497 AS DOUBLE PRECISION) / POWER("
               in sql and "- 53 AS INT) ) AS BIGINT) AS DECIMAL) * POWER( CAST(2 AS DECIMAL)," in sql
               and "OR ABS(CAST(4503599627370497 AS DOUBLE PRECISION)) >= 4503599627370496 THEN ROUND(CAST(" not in sql,
               result.refusal or sql)
     result = env.translate("SELECT STR(POWER(CAST(2 AS float), 57), 25) AS v", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: STR rounds the integer to 17 significant digits", result.ok
               and "ROUND( CAST(TO_CHAR(POWER(CAST(2 AS DOUBLE PRECISION), 57), '9.9999999999999999EEEE') AS DECIMAL), "
               "0 )" in sql, result.refusal or sql)
     result = env.translate("SELECT STR(1.5E17 + 8, 25) AS v", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: STR reads the whole value of a sum (the TO_CHAR argument)", result.ok
               and "CAST(TO_CHAR(CAST(1.5E17 AS DOUBLE PRECISION) + 8, '9.9999999999999999EEEE') AS DECIMAL)" in sql,
               result.refusal or sql)
@@ -67,7 +60,7 @@ def real_widening(env):
     for target in env.targets:
         for text in REAL_WIDENED:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s keeps the int partner" % (target, text[30:]), result.ok and "16777217" in sql,
                       result.refusal or sql)
         for text in ("DECLARE @r real = 16777217; SELECT 1 AS v WHERE CAST(@r AS real) = 16777217",
@@ -75,21 +68,29 @@ def real_widening(env):
             if target == "oracle" and "AS real" in text:
                 result = env.translate(text, target)
                 env.check("oracle: CAST(@r AS real) is a BINARY_FLOAT (Oracle compares the NUMBER partner as one)",
-                          result.ok and "TO_BINARY_FLOAT(16777216.0E0F) = 16777217" in _flat(result.sql),
+                          result.ok and "TO_BINARY_FLOAT(16777216.0E0F) = 16777217" in sql_of(result),
                           result.refusal or result.sql)
                 continue
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s compares binary32 values" % (target, text[30:]), result.ok
                       and ("AS REAL) = CAST(16777217 AS REAL)" in sql if target == "postgres"
                            else "16777216.0E0F = 16777217" in sql), result.refusal or sql)
         result = env.translate("DECLARE @r real = 0.1; SELECT 1 AS v WHERE CAST(@r AS float) IN (0.1, 2)", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: IN of a widened real keeps its decimal items" % target, result.ok and "IN (0.1, 2)" in sql,
                   result.refusal or sql)
-    source = env.source("tsql_base.py")
-    env.check("the walker keeps the real mark of a replaced value",
-              '("tsql_assign_pending", "tsql_slot", "tsql_v01_real")' in source)
+    from sqlglot import exp
+
+    from tsql_translator import tsql
+    from tsql_translator import tsql_base
+    marks = {"tsql_assign_pending": "pending", "tsql_slot": "slot", "tsql_v01_real": True}
+    root = exp.Select(expressions=[exp.Literal.number(1)])
+    root.expressions[0].meta.update(marks)
+    rule = tsql_base.Rule("ZZ9", lambda node, rc: exp.Literal.number(2), nodes=(exp.Literal,))
+    new = tsql_base.walk(root, [rule], tsql_base.RuleContext("postgres", "read", tsql.Options(), None)).expressions[0]
+    kept = {key: new.meta_get(key) for key in marks}
+    env.check("the walker keeps the real mark of a replaced value", new.name == "2" and kept == marks, (new, kept))
 
 
 def console_fetch(env):
@@ -97,13 +98,12 @@ def console_fetch(env):
     precision and scale, also NUMBER(38,0), which Oracle gives a CASE of decimals (the default fetch gave the float of
     12345678901234567.89 as 12345678901234568, measured)."""
     import decimal
-    import importlib
     try:
         import oracledb
     except ImportError:
         env.not_run("the Oracle NUMBER fetch rule", "the driver oracledb is not installed")
         return
-    binds = importlib.import_module("oracle_binds")
+    binds = tool("oracle_binds")
 
     class Meta:
         def __init__(self, code, precision, scale):
@@ -122,7 +122,7 @@ def console_fetch(env):
     source = env.source("tests/engines/tsql_engine.py")
     env.check("the judge connection fetches with the rule",
               "self.raw.outputtypehandler = console_number_rule()" in source and "fetch_decimals" not in source)
-    engine = importlib.import_module("tsql_engine")
+    engine = tool("tsql_engine")
     rule = engine.console_number_rule()
     env.check("the judge rule is oracle_number_var of tests/engines/oracle_binds.py",
               rule.__name__ == "oracle_number_var" and rule.__code__.co_filename == str(
@@ -150,7 +150,7 @@ def dto_lineage(env):
     time from that text; a source behind * (no lineage) is refused, not the native CAST of the text (ORA-01843)."""
     for text in DTO_CHAINS:
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s reads the shown text" % text[-60:], result.ok
                   and "TO_TIMESTAMP(REGEXP_REPLACE(" in sql
                   and not re.search(r"CAST\((\w+\.)?[xyz] AS TIMESTAMP\(9\)\)", sql), result.refusal or sql)
@@ -160,7 +160,7 @@ def dto_lineage(env):
               and "cannot follow" in result.refusal.message, result.refusal or result.sql)
     result = env.translate("SELECT CAST(TODATETIMEOFFSET(s_dt2, '+05:00') AS date) AS v FROM w_matrix", "oracle")
     env.check("oracle: a datetimeoffset expression keeps the native conversion", result.ok
-              and "AS TIMESTAMP(9))" in _flat(result.sql), result.refusal or result.sql)
+              and "AS TIMESTAMP(9))" in sql_of(result), result.refusal or result.sql)
 
 
 DTO_C = ("WITH c AS (SELECT CAST('2024-01-01 13:00:00+08:00' AS datetimeoffset(0)) x UNION ALL SELECT "
@@ -211,12 +211,12 @@ def dto_text_uses(env):
 
 def function_typer(env):
     """The typer reads ``function_result_type`` for SIGN, DEGREES and RADIANS too."""
-    expr = _expr_module(env)
+    from tsql_translator import tsql_types
     from sqlglot import exp
     for cls in (exp.Sign, exp.Degrees, exp.Radians, exp.Round, exp.Ceil, exp.Floor, exp.Abs, exp.Pow):
-        env.check("%s is typed through function_result_type" % cls.__name__, issubclass(cls, expr.TYPE_MEMO_CLASSES))
+        env.check("%s is typed through function_result_type" % cls.__name__, issubclass(cls, tsql_types.TYPE_MEMO_CLASSES))
     result = env.translate("SELECT DEGREES(e_bit) / 7 AS w FROM w_edge", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: DEGREES of a bit is no int", result.ok and "TRUNC(" not in sql and "AS INT) / 7" not in sql,
               result.refusal or sql)
 
@@ -252,16 +252,17 @@ def number_results(env):
     for text, where, needle in NUMBER_RESULTS:
         for target in env.targets if where == "both" else (where,):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s has %s" % (target, text[:60], needle[:50]), result.ok and needle in sql,
                       result.refusal or sql)
-    expr = _expr_module(env)
-    source = env.source("tsql_expr.py")
+    from sqlglot import exp
+    from tsql_translator import tsql_numbers
+    text = flat(tsql_numbers.exact_round(exp.column("x"), exp.Literal.number(4)).sql(dialect="postgres"), tight=True)
     env.check("the exact round multiplies by 10^-n (a NUMERIC division keeps about 16 digits)",
-              'body = exp.Mul(this=quotient, expression=power(10, exp.Neg(this=paren(digits.copy())), "NUMERIC"))'
-              in source)
-    env.check("number_result is the form of X20 and X19", "number_result(own(inner" in source
-              and "new = number_result(own(new, \"X19\"" in source, expr.number_result.__name__)
+              "* POWER(CAST(10 AS DECIMAL), -4)" in text and "/ POWER(CAST(10 AS DECIMAL)" not in text, text)
+    missing = [name for name in ("x20_number_result", "x19_round_truncate")
+               if "number_result" not in calls_of(source_index.function(name))]
+    env.check("number_result is the form of X20 and X19", not missing, missing)
 
 
 BIT_FUNCTIONS = ("ROUND(%s, -1)", "CEILING(%s)", "FLOOR(%s)", "SIGN(%s)", "ABS(%s)", "POWER(%s, 2)", "SQUARE(%s)",
@@ -278,22 +279,22 @@ def bit_functions(env):
     for template in BIT_FUNCTIONS:
         text = "SELECT %s / 7 AS w FROM w_edge" % (template % "e_bit")
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s is a BINARY_DOUBLE" % text[7:40], result.ok and "TO_BINARY_DOUBLE(" in sql
                   and "TRUNC(" not in sql, result.refusal or sql)
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s reads the integer of the bit" % text[7:40], result.ok and "CAST(e_bit AS INT)" in sql
                   and "AS DOUBLE PRECISION) / 7" in sql, result.refusal or sql)
     for text in ("SELECT DEGREES(e_bit) / 7 AS w FROM w_edge", "SELECT RADIANS(e_bit) / 7 AS w FROM w_edge"):
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s reads the integer of the bit" % text[7:30], result.ok and
                   "CAST(CAST(e_bit AS INT) AS DOUBLE PRECISION) * CAST(" in sql, result.refusal or sql)
     for text, needle in (("SELECT CEILING(e_bi) AS v FROM w_edge", "SELECT CAST(e_bi AS BIGINT) AS v"),
                          ("SELECT FLOOR(e_si) AS v FROM w_edge", "SELECT CAST(e_si AS INT) AS v")):
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s is the integer" % text[7:20], result.ok and needle in sql, result.refusal or sql)
 
 
@@ -323,19 +324,19 @@ def real_values(env):
     add binary64 values (``x05_real_aggregate``)."""
     for text, target, needle in REAL_FORMS:
         result = env.translate(text, target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: %s has %s" % (target, text[:50], needle[:45]), result.ok and needle in sql,
                   result.refusal or sql)
-    expr = _expr_module(env)
-    env.check("real + int is typed real", expr._real_type(expr.build_type("real"))
-              and not expr._real_type(expr.build_type("float")))
+    from tsql_translator import tsql_base
+    real, double = (tsql_base.is_real(tsql_base.build_type(name)) for name in ("real", "float"))
+    env.check("real + int is typed real", real and not double)
     for target in env.targets:
         result = env.translate("DECLARE @v real = (SELECT AVG(unit_price) FROM products); SELECT @v AS v", target)
-        refused = not result.ok and result.refusal.id == "R25" and "to float(24)" in result.refusal.message
+        by_table = refused(result, "to float(24)")
         env.check("%s: a real variable of a query value is the binary32 of the value, or the "
                   "conversion table refuses its real" % target,
-                  (result.ok and ("TO_BINARY_FLOAT(" if target == "oracle" else "AS REAL)") in _flat(result.sql))
-                  or refused, result.refusal or result.sql)
+                  (result.ok and ("TO_BINARY_FLOAT(" if target == "oracle" else "AS REAL)") in sql_of(result))
+                  or by_table, result.refusal or result.sql)
 
 
 def percentile_cont(env):
@@ -348,12 +349,12 @@ def percentile_cont(env):
             "parent_id) AS v FROM products")
     for target, needles in (("postgres", ("( CEIL(q.rn) - q.rn ) * q.s[", "CAST(0.37 AS DOUBLE PRECISION) * ( COUNT(u.v) - 1 ) + 1",
                                           "FILTER(WHERE NOT u.v IS NULL)", "ORDER BY u.v DESC")),
-                            ("oracle", ("NTH_VALUE( TO_BINARY_DOUBLE(rating), GREATEST(FLOOR(",
-                                        "ORDER BY rating DESC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED "
-                                        "FOLLOWING", "COUNT(rating) OVER (PARTITION BY parent_id) AS n__",
-                                        "TO_BINARY_DOUBLE(0.37) * ( t__.n__ - 1 ) + 1"))):
+                            ("oracle", ("NTH_VALUE( TO_BINARY_DOUBLE(RATING), GREATEST(FLOOR(",
+                                        "ORDER BY RATING DESC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED "
+                                        "FOLLOWING", "COUNT(RATING) OVER (PARTITION BY PARENT_ID) AS n__",
+                                        "TO_BINARY_DOUBLE(0.37) * ( PRODUCTS.n__ - 1 ) + 1"))):
         result = env.translate(text, target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         for needle in needles:
             env.check("%s: PERCENTILE_CONT has %s" % (target, needle[:50]), result.ok and needle in sql,
                       result.refusal or sql)
@@ -362,7 +363,7 @@ def percentile_cont(env):
     for target in env.targets:
         result = env.translate("SELECT p.product_id, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY p.rating) OVER () AS "
                                "v FROM products p JOIN products q ON q.product_id = p.product_id", target)
-        env.check("%s: PERCENTILE_CONT with a join is refused" % target, not result.ok and result.refusal.id == "R25",
+        env.check("%s: PERCENTILE_CONT with a join is refused" % target, refused(result),
                   result.refusal or result.sql)
 
 

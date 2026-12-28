@@ -1,17 +1,10 @@
-"""Static checks of group gx (no engine, no database).
+"""Static checks of the implicit conversions and their ledger: which literal folds and for which side, the first type
+of COALESCE and LAG, the source type of a cast, the int guard, and the cost of a discharge. No engine, no database.
 """
 
+from . import source_index
 from .gq import required_verdict
-
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _refused(result, needle=""):
-    return not result.ok and result.refusal.id == "R25" and needle in result.refusal.message \
-        and "internal" not in result.refusal.message
-
+from .helpers import refused, sql_of
 
 APART_FORMS = (
     ("BETWEEN of a text literal and two decimal bounds of different scales",
@@ -36,22 +29,17 @@ def literal_apart(env):
     for label, text, needles in APART_FORMS:
         for target in env.targets:
             result = env.translate(text, target)
-            flat = _flat(result.sql)
+            flat = sql_of(result)
             env.check("%s: %s splits into its comparisons" % (target, label),
                       result.ok and all(n in flat for n in needles), result.refusal or flat[:300])
-    from tsql_translator import tsql_edges
-    apart = tsql_edges._converts_apart
-    try:
-        tsql_edges._converts_apart = lambda *args: False
+    with env.patched("_converts_apart", lambda *args: False):
         for target in env.targets:
             result = env.translate(APART_FORMS[0][1], target)
-            env.check("%s: control: without the split, BETWEEN folds the literal once (the merged head)" % target,
-                      result.ok and "1 BETWEEN CAST(1 AS" in _flat(result.sql), result.refusal or result.sql)
+            env.check("%s: control: without the split, BETWEEN folds the literal once" % target,
+                      result.ok and "1 BETWEEN CAST(1 AS" in sql_of(result), result.refusal or result.sql)
             result = env.translate(APART_FORMS[2][1], target)
             env.check("%s: control: without the split, the second WHEN edge of the CASE subject is refused by "
-                      "_settle" % target, _refused(result, "in one comparison and to"), result.refusal or result.sql)
-    finally:
-        tsql_edges._converts_apart = apart
+                      "_settle" % target, refused(result, "in one comparison and to"), result.refusal or result.sql)
 
 
 def first_int(env):
@@ -61,7 +49,7 @@ def first_int(env):
                          ("SELECT ISNULL(CAST(NULL AS int), 1.0) AS v", "AS NUMBER(10)), 1)")):
         result = env.translate(text, "oracle")
         env.check("oracle: %s converts the default to the int type" % text,
-                  result.ok and needle in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and needle in sql_of(result), result.refusal or result.sql)
 
 
 FUNCTION_FORMS = (
@@ -85,26 +73,26 @@ FUNCTION_FORMS = (
 def function_types(env):
     """The type owner types the functions that the translator supports (DATEADD and
     DATETRUNC over a clock, clock arithmetic, STR, FORMAT, PATINDEX, DATALENGTH, DATENAME, QUOTENAME ..), so that the
-    edge pass does not refuse them as values of unknown type (decision j stays)."""
+    edge pass does not refuse them as values of unknown type."""
     for text in FUNCTION_FORMS:
         for target in env.targets:
             result = env.translate(text, target, category="select")
             env.check("%s: %s translates" % (target, text), result.ok, result.refusal)
     import sqlglot
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     for text, want in (("DATEADD(day, 1, GETDATE())", "datetime"), ("SYSDATETIME()", "datetime2(7)"),
                        ("STR(1.5, 25, 2)", "varchar(25)"), ("STR(1.5)", "varchar(10)"),
                        ("DATENAME(month, '2024-01-01')", "nvarchar(30)"), ("QUOTENAME('a')", "nvarchar(258)")):
         node = sqlglot.parse_one("SELECT %s AS v" % text, read=tsql_dialects.TsqlX).expressions[0].this
-        dtype = tsql_expr._function_type(node)
+        dtype = tsql_types._function_type(node)
         got = dtype.sql(dialect="tsql").lower().replace(" ", "") if dtype is not None else None
         env.check("_function_type(%s) is %s" % (text, want), got == want, got)
 
 
 def delete_target(env):
-    """The binding resolver reads the target of a DELETE with no FROM keyword (an AttributeError at the merged head:
-    10 dml cases were internal refusals)."""
+    """The binding resolver reads the target of a DELETE with no FROM keyword (without it 10 dml cases
+    were internal refusals)."""
     for target in env.targets:
         result = env.translate("DELETE order_lines WHERE qty <= 0", target, mode="write")
         env.check("%s: DELETE order_lines WHERE qty <= 0 translates" % target, result.ok, result.refusal)
@@ -112,7 +100,7 @@ def delete_target(env):
 
 def stored_dateadd(env):
     """stored_digits reads a DATEADD of whole units and datetime +- n in the T-SQL tree as the D rules mark their
-    results, so the edge pass and D14 classify a pair alike (an internal 'needs rule D14' at the merged head)."""
+    results, so the edge pass and D14 classify a pair alike (without it the check of the edges refuses them)."""
     text = ("SELECT id FROM pg_stamps WHERE DATEADD(day, -1, write_date) < CAST('2024-05-01 00:00:00' AS datetime2) "
             "ORDER BY id")
     for target in env.targets:
@@ -129,44 +117,34 @@ def cast_source(env):
         text = "SELECT CAST(CASE WHEN 1 = 1 THEN CAST('13:45:10.123' AS time(3)) END AS %s) AS v" % target_type
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s is refused as Msg 529" % (target, text), _refused(result, "Msg 529"),
+            env.check("%s: %s is refused as Msg 529" % (target, text), refused(result, "Msg 529"),
                       result.refusal or result.sql)
-    from tsql_translator import tsql_edges
-    record = tsql_edges._cast_sources
-    try:
-        tsql_edges._cast_sources = lambda root, rc: None
+    with env.patched("_cast_sources", lambda root, rc: None):
         result = env.translate("SELECT CAST(CASE WHEN 1 = 1 THEN CAST('13:45:10.123' AS time(3)) END AS date) AS v",
                                "oracle")
-        env.check("oracle: control: without the source facts the time CASE converts as a text (not Msg 529)",
-                  result.ok, result.refusal)
-    finally:
-        tsql_edges._cast_sources = record
+    env.check("oracle: control: without the source facts the time CASE converts as a text (not Msg 529)",
+              result.ok, result.refusal)
 
 
 def ledger_index(env):
     """A discharge visits only the obligations of its parent and rule (1,000 UNION ALL branches of
     '1' + 1: 1,000 visits, not 2,000,000)."""
     import ast
-    import inspect
     from tsql_translator import tsql_edges
-    for name in ("discharge", "owes"):
-        body = ast.unparse(ast.parse(inspect.getsource(getattr(tsql_edges.Ledger, name)).strip()))
-        env.check("Ledger.%s reads the obligation index, not every edge" % name,
-                  "self.owed" in body and "self.edges" not in body, body[:200])
+    read = {node.attr for node in ast.walk(source_index.function("Ledger.discharge"))
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "self"}
+    env.check("Ledger.discharge reads the obligation index, not every edge", "owed" in read and "edges" not in read,
+              sorted(read))
     visits = [0]
     discharge = tsql_edges.Ledger.discharge
 
     def counted(self, parent, rule):
         visits[0] += len(self.owed.get((tsql_edges.parent_id(parent), rule), ()))
         return discharge(self, parent, rule)
-    try:
-        tsql_edges.Ledger.discharge = counted
-        text = " UNION ALL ".join(["SELECT '1' + 1 AS v"] * 1000)
-        result = env.translate(text, "postgres")
-        env.check("postgres: 1,000 branches of '1' + 1 translate with at most 1,000 obligation visits (%d)"
-                  % visits[0], result.ok and visits[0] <= 1000, result.refusal)
-    finally:
-        tsql_edges.Ledger.discharge = discharge
+    with env.patched("discharge", counted, tsql_edges.Ledger):
+        result = env.translate(" UNION ALL ".join(["SELECT '1' + 1 AS v"] * 1000), "postgres")
+    env.check("postgres: 1,000 branches of '1' + 1 translate with at most 1,000 obligation visits (%d)"
+              % visits[0], result.ok and 0 < visits[0] <= 1000, result.refusal)
 
 
 def int_guard(env):
@@ -205,18 +183,17 @@ def literal_fold(env):
     ok, detail = required_verdict(env, "SELECT ISNULL(CAST(NULL AS decimal(7,2)), 1.005E0) AS v", "postgres", "read",
                                   "float", "decimal(7,2)", "first", "literal", sql_ok=lambda sql: "1.01" not in sql)
     env.check("postgres: ISNULL(decimal(7,2), 1.005E0) is not the fold 1.01: it is certified exactly when the "
-              "required cells of the binary64 rounding of float to decimal hold (the bounds design, step 4; decision "
-              "5)", ok, detail)
+              "required cells of the binary64 rounding of float to decimal hold", ok, detail)
     for target in env.targets:
         result = env.translate("SELECT ISNULL(CAST(NULL AS varchar(40)), 05) AS a, ISNULL(CAST(NULL AS varchar(40)), "
                                "007.50) AS b, ISNULL(CAST(NULL AS varchar(40)), -0.0) AS c", target)
-        flat = _flat(result.sql)
+        flat = sql_of(result)
         env.check("%s: number literals into a text type take the text of their value ('5', '7.50', '0.0')" % target,
                   result.ok and "'5'" in flat and "'7.50'" in flat and "'0.0'" in flat and "'05'" not in flat,
                   result.refusal or flat)
         result = env.translate("SELECT ISNULL(CAST(NULL AS int), $2.7) AS v", target)
         env.check("%s: ISNULL(int, $2.7) is not the truncated literal 2" % target,
-                  result.ok and ", 2)" not in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and ", 2)" not in sql_of(result), result.refusal or result.sql)
 
 
 def values_literal(env):
@@ -225,7 +202,7 @@ def values_literal(env):
     for target in env.targets:
         result = env.translate("SELECT v FROM (VALUES (1), (2.5), ('123')) t(v)", target)
         env.check("%s: VALUES (1), (2.5), ('123') is refused as Msg 8115 of decimal(2,1)" % target,
-                  _refused(result, "decimal(2,1)"), result.refusal or result.sql)
+                  refused(result, "decimal(2,1)"), result.refusal or result.sql)
 
 
 def lag_text_default(env):
@@ -233,7 +210,7 @@ def lag_text_default(env):
     30 s on XE in the implicit matrix); PostgreSQL translates it."""
     text = "SELECT LAG(e.e_dtm, 1, e.e_vc) OVER (ORDER BY e.id) AS v FROM w_edge AS e"
     result = env.translate(text, "oracle")
-    env.check("oracle: %s is refused" % text, _refused(result, "every row"), result.refusal or result.sql)
+    env.check("oracle: %s is refused" % text, refused(result, "every row"), result.refusal or result.sql)
     result = env.translate(text, "postgres")
     env.check("postgres: %s translates" % text, result.ok, result.refusal)
 
@@ -271,11 +248,11 @@ def implicit_defects(env):
         env.check("%s: the LAG default of a typed NULL int converts to int" % target, result.ok
                   and "1, CAST('17' AS CHAR(10" not in sql, result.refusal or result.sql)
         result = env.translate("SELECT DATEADD(day, 1, e.e_vc) AS v FROM w_edge AS e", target)
-        env.check("%s: DATEADD of a varchar column is refused" % target, _refused(result, "DATEADD of a text value"),
+        env.check("%s: DATEADD of a varchar column is refused" % target, refused(result, "DATEADD of a text value"),
                   result.refusal or result.sql)
         result = env.translate("SELECT CASE e.e_dtm WHEN CAST('13:45:10.123' AS time(3)) THEN 'eq' END AS v "
                                "FROM w_edge AS e", target)
-        env.check("%s: a datetime compared with a time is refused as Msg 402" % target, _refused(result, "Msg 402"),
+        env.check("%s: a datetime compared with a time is refused as Msg 402" % target, refused(result, "Msg 402"),
                   result.refusal or result.sql)
     import check_tsql_engines as engines
     ms = engines.error_classes("mssql", "Msg 402: The data types datetime and time are incompatible")

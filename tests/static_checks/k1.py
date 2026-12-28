@@ -1,29 +1,30 @@
-"""Static checks of group k1. No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle
-XE 18c and PostgreSQL 16).
+"""Static checks of the row limit of a quantified subquery, of the bigint parameters of a max text and of the verdict
+of the performance report. No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle XE 18c
+and PostgreSQL 16).
 
-* ``quantified_row_bound``: a conversion of the one output of an IN, ANY, SOME or ALL subquery is
-  written inside its select list, before DISTINCT and the row limit (TOP, OFFSET, FETCH) of the subquery; SQL Server
-  converts the output after them (measured on SQL Server 2022: ``CAST(16777216 AS real) = ANY (SELECT DISTINCT n
-  FROM (VALUES (16777216), (16777217)) AS t(n) ORDER BY 1 OFFSET 1 ROWS)`` is true; PostgreSQL merged the two real
-  values in DISTINCT and gave no row). Such a form is R25; an ORDER BY key that names a bare output column reads the
-  input column (the output gets an alias of its own).
-* ``max_bigint_parameters``: SQL Server converts the start, the length and the count of SUBSTRING,
-  LEFT, RIGHT, REPLICATE, STUFF and CHARINDEX to bigint when the text input has a max type (varchar(max),
-  nvarchar(max), varbinary(max); measured on SQL Server 2022: SUBSTRING(CAST('abc' AS varchar(max)), 1,
-  CAST(2147483648 AS bigint)) is 'abc'), and to int for the other inputs, text included (Msg 8115). The earlier int
-  conversion raised on both targets. Oracle keeps the bigint value (SUBSTR and INSTR take any number);
-  PostgreSQL holds it in the int range (its functions take integer). PostgreSQL OVERLAY of STUFF gets a length of at
-  most LENGTH(s): STUFF('abc', 2, 2147483647, 'x') is 'ax' on SQL Server and raised "integer out of range".
-* ``perf_verdict``: tools/tsql_perf_lanes.py exits 1 when a judged tree
-  has a group p95 over 20 ms (median of the counted rounds) or a case over its one-case limit in more than half of
-  the counted rounds, 2 when a judged tree has no counted run, else 0; a run at a 1-minute load of 8 or more does
+* ``quantified_row_bound``: a conversion of the one output of an IN, ANY, SOME or ALL subquery is written inside its
+  select list, before DISTINCT and the row limit (TOP, OFFSET, FETCH) of the subquery; SQL Server converts the output
+  after them (measured on SQL Server 2022: ``CAST(16777216 AS real) = ANY (SELECT DISTINCT n FROM (VALUES (16777216),
+  (16777217)) AS t(n) ORDER BY 1 OFFSET 1 ROWS)`` is true; PostgreSQL merged the two real values in DISTINCT and gave
+  no row). Such a form is R25; an ORDER BY key that names a bare output column reads the input column (the output gets
+  an alias of its own).
+* ``max_bigint_parameters``: SQL Server converts the start, the length and the count of SUBSTRING, LEFT, RIGHT,
+  REPLICATE, STUFF and CHARINDEX to bigint when the text input has a max type (varchar(max), nvarchar(max),
+  varbinary(max); measured on SQL Server 2022: SUBSTRING(CAST('abc' AS varchar(max)), 1, CAST(2147483648 AS bigint))
+  is 'abc'), and to int for the other inputs, text included (Msg 8115). The earlier int conversion raised on both
+  targets. Oracle keeps the bigint value (SUBSTR and INSTR take any number); PostgreSQL holds it in the int range (its
+  functions take integer). PostgreSQL OVERLAY of STUFF gets a length of at most LENGTH(s): STUFF('abc', 2, 2147483647,
+  'x') is 'ax' on SQL Server and raised "integer out of range".
+* ``perf_verdict``: tools/tsql_perf_lanes.py exits 1 when a judged tree has a group p95 over 20 ms (median of the
+  counted rounds) or a case over its one-case limit in more than half of the counted rounds, or when a translation of
+  a counted round raised; 2 when a judged tree has no counted run, else 0. A run at a 1-minute load of 8 or more does
   not count, and the output says so. With --only the p95 rule is not judged (the output says so).
 """
 import contextlib
-import importlib
 import io
 import re
-import sys
+
+from .helpers import sql_of, tool
 
 REAL_BOUND = (
     "SELECT 1 AS v WHERE CAST(16777216 AS real) = ANY (SELECT DISTINCT n FROM (VALUES (16777216), (16777217)) AS t(n) "
@@ -54,30 +55,26 @@ KEPT = (
 RENAMED = "SELECT 1 AS v WHERE 9 IN (SELECT TOP 1 c FROM (VALUES ('10'), ('9')) AS t(c) ORDER BY c)"
 
 
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
 def quantified_row_bound(env):
     for text in REAL_BOUND:
         result = env.translate(text, "postgres")
         env.check("postgres: %s is R25 (the CAST to real would come before DISTINCT and the row limit)" % text,
                   not result.ok and result.refusal.id == "R25" and "row limit" in result.refusal.message,
-                  result.refusal or _flat(result.sql)[-300:])
+                  result.refusal or sql_of(result)[-300:])
     for text in EDGE_BOUND:
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s is R25 (the text output converts before the row operations)" % (target, text),
                       not result.ok and result.refusal.id == "R25" and "row limit" in result.refusal.message,
-                      result.refusal or _flat(result.sql)[-300:])
+                      result.refusal or sql_of(result)[-300:])
     for target, text, needle in KEPT:
         result = env.translate(text, target)
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("%s: %s keeps its translation (no DISTINCT before a row limit, or no row limit)" % (target, text),
                   result.ok and re.search(needle, flat) is not None, result.refusal or flat[-300:])
     for target in env.targets:
         result = env.translate(RENAMED, target)
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("%s: %s gives the output an alias of its own, so that ORDER BY c reads the input column" % (
             target, RENAMED), result.ok and re.search(r'END AS "?tsql_in_value"?', flat, re.I) is not None
                   and not re.search(r"ORDER BY (1|tsql_in_value)\b", flat, re.I), result.refusal or flat[-300:])
@@ -106,43 +103,36 @@ STUFF_LONG = "SELECT STUFF('abc', 2, 2147483647, 'x') AS v"
 def max_bigint_parameters(env):
     for text in WIDE:
         oracle = env.translate(text, "oracle")
-        flat = _flat(oracle.sql) if oracle.ok else ""
+        flat = sql_of(oracle) if oracle.ok else ""
         env.check("oracle: %s keeps the bigint value (no int range guard)" % text,
                   oracle.ok and "NUMBER(10)" not in flat and "BETWEEN -2147483648 AND 2147483647" not in flat,
                   oracle.refusal or flat[-300:])
         postgres = env.translate(text, "postgres")
-        flat = _flat(postgres.sql) if postgres.ok else ""
+        flat = sql_of(postgres) if postgres.ok else ""
         env.check("postgres: %s holds the bigint value in the int range (STUFF: the length at LENGTH(s))" % text,
                   postgres.ok and (CLAMP.search(flat) is not None or "STUFF" in text and "> LENGTH(" in flat)
                   and "AS BIGINT) AS INT)" not in flat, postgres.refusal or flat[-300:])
     for text in NARROW:
         oracle = env.translate(text, "oracle")
-        flat = _flat(oracle.sql) if oracle.ok else ""
+        flat = sql_of(oracle) if oracle.ok else ""
         env.check("oracle: %s converts to int (Msg 8115 past the int range)" % text,
                   oracle.ok and "NUMBER(10)" in flat, oracle.refusal or flat[-300:])
         postgres = env.translate(text, "postgres")
-        flat = _flat(postgres.sql) if postgres.ok else ""
+        flat = sql_of(postgres) if postgres.ok else ""
         env.check("postgres: %s converts to int (Msg 8115 past the int range)" % text,
                   postgres.ok and "AS BIGINT) AS INT)" in flat and CLAMP.search(flat) is None,
                   postgres.refusal or flat[-300:])
     result = env.translate(STUFF_LONG, "postgres")
-    flat = _flat(result.sql) if result.ok else ""
+    flat = sql_of(result) if result.ok else ""
     env.check("postgres: %s holds the OVERLAY length at LENGTH(s)" % STUFF_LONG,
               result.ok and re.search(r"FOR CAST\(CASE WHEN 2147483647 > LENGTH\('abc'\) THEN LENGTH\('abc'\)", flat)
               is not None, result.refusal or flat[-300:])
 
 
-def _lanes(env):
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module("tsql_perf_lanes")
-
-
-def _run(n, p95=10.0, load=4.0, over=(), after=None):
+def _run(n, p95=10.0, load=4.0, over=(), after=None, errors=None):
     return {"round": n, "loadavg_before": [load, 0, 0], "loadavg_after": [after if after is not None else load, 0, 0],
-            "groups": {g: {"p95": p95, "n": 10} for g in ("all", "hand", "generated")},
-            "over_case_limit": [list(item) for item in over]}
+            "groups": {g: {"p95": p95, "n": 0 if p95 is None else 10} for g in ("all", "hand", "generated")},
+            "over_case_limit": [list(item) for item in over], **({} if errors is None else {"errors": errors})}
 
 
 def _report(*rounds, base=True):
@@ -153,7 +143,7 @@ def _report(*rounds, base=True):
 
 
 def perf_verdict(env):
-    lanes = _lanes(env)
+    lanes = tool("tsql_perf_lanes")
     slow = ("dml/mx_deep_rows1000", "oracle", 320.0, 300.0)
     union = ("dml/mx_deep_union1000x2", "oracle", 420.0, 400.0)
     plus = ("dml/mx_deep_plus1000", "oracle", 520.0, 500.0)
@@ -177,6 +167,14 @@ def perf_verdict(env):
         ("no counted run: no report", _report(_run(1, load=8.5), _run(2, load=12.0)), 2,
          "no run under a load of 8: no report"),
         ("one tree is judged itself", _report(_run(1, over=[slow]), base=False), 1, "in 1 of 1 counted rounds"),
+        ("a translation that raises", _report(_run(1, errors={}), _run(2, 0.01, errors={"ValueError": 2}),
+                                              _run(3, 0.01, errors={"ValueError": 1, "KeyError": 4})), 1,
+         "- FAIL head: translations of the counted rounds raised: KeyError 4, ValueError 3"),
+        ("every translation raises", _report(_run(1, None, errors={"Unavailable": 8094})), 1,
+         "- FAIL head: translations of the counted rounds raised: Unavailable 8094"),
+        ("a translation that raises in a run that does not count", _report(
+            _run(1, load=9.0, errors={"ValueError": 2}), _run(2, errors={})), 0,
+         "every limit kept in 1 counted round(s)"),
         ("--only: the p95 rule is not judged", dict(_report(_run(1, 409.0), _run(2, 409.0)), only="dml/x"), 0,
          "the p95 rule is not judged: --only chose the cases (dml/x)"),
         ("--only: the one-case rule is judged", dict(_report(_run(1, 409.0, over=[slow])), only="dml/x"), 1,

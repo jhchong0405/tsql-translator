@@ -1,15 +1,18 @@
-"""Static checks of group gp (no engine, no database).
+"""Static checks of the target facts: the table ``tsql_facts_data.py`` is what its tool writes, the model of
+``tsql_facts`` gives each measured SQL Server result, and the functions of a real value, COT and PERCENTILE_CONT
+follow it. No engine, no database.
 """
 
 import collections
 import datetime
 import hashlib
-import importlib.util
 import json
 import re
 import sys
 from decimal import Decimal
 from fractions import Fraction
+
+from .helpers import refused, sql_of, tool
 
 TYPE = r"[a-z]+(?:\(\d+(?:, ?\d+)?\))?"
 LITERAL = r"'[^']*'|[-+0-9.E]+"
@@ -28,14 +31,6 @@ def _modules(env):
     from tsql_translator import tsql_facts
     from tsql_translator import tsql_facts_data
     return tsql_facts, tsql_facts_data
-
-
-def _tool(env):
-    spec = importlib.util.spec_from_file_location("tsql_target_facts_tool", env.tool_dir / "tools" /
-                                                  "tsql_target_facts.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _parse(sql):
@@ -121,25 +116,25 @@ def replay(facts, data):
 
 
 def facts_table(env):
-    """Step 2: the facts table is the text that the tool writes from the measured facts (one owner of the
+    """The facts table is the text that its script writes from the measured facts (one owner of the
     target-type facts), and it names its source by digest."""
     facts, data = _modules(env)
     raw = (env.tool_dir / "tools" / "tsql_target_facts.json").read_bytes()
-    tool = _tool(env)
-    text = tool.facts_text(raw)
+    writer = tool("tsql_target_facts")
+    text = writer.facts_text(raw)
     env.check("tsql_facts_data.py is the text of tools/tsql_target_facts.py --write",
               text == env.source("tsql_facts_data.py"), "run python -I -B tools/tsql_target_facts.py --write")
     env.check("the facts table names the digest of its JSON", data.DIGEST == hashlib.sha256(raw).hexdigest(),
               data.DIGEST)
     rows, targets, pairs = facts.facts_counts()
     env.check("the facts table holds 21 target types and every fact field of the JSON",
-              targets == 21 and rows == len(tool.fact_rows(json.loads(raw))), (rows, targets, pairs))
+              targets == 21 and rows == len(writer.fact_rows(json.loads(raw))), (rows, targets, pairs))
     env.check("the facts count 1,861 facts of 2,812 SQL Server statements (1,857 of 2,804 before "
               "the 4 bound facts of the corrected roles)", data.COUNTS[:2] == (1861, 2812), data.COUNTS)
 
 
 def facts_replay(env):
-    """Step 2: the model of ``tsql_facts`` (the source value of a literal, the rounding, its step, the range and the
+    """The model of ``tsql_facts`` (the source value of a literal, the rounding, its step, the range and the
     error number of each bound) gives the SQL Server result of every measured fact of a number family converted to a
     number, datetime or smalldatetime target, in CAST, TRY_CAST and CONVERT."""
     facts, _ = _modules(env)
@@ -153,7 +148,7 @@ def facts_replay(env):
 
 
 def facts_literals(env):
-    """Step 4: a literal is its SQL Server source value before the target rounds it: 1.00105E0 is the binary64
+    """A literal is its SQL Server source value before the target rounds it: 1.00105E0 is the binary64
     1.00104999.., which money rounds to 1.0010 (the decimal text would give 1.0011); a subnormal float literal is
     0; a real literal is its binary32 value."""
     facts, _ = _modules(env)
@@ -171,14 +166,6 @@ def facts_literals(env):
 
 
 ROLES = ("min", "max", "error_below", "error_above")
-
-
-def _reads(env):
-    spec = importlib.util.spec_from_file_location("tsql_read_cast_matrix_gp", env.tool_dir / "tools" /
-                                                  "tsql_read_cast_matrix.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def role_rows(facts, data):
@@ -259,7 +246,7 @@ def facts_roles(env):
     the max and error_above of smalldatetime, whose range ends at day 65535). Each bound row holds its role
     (``role_problem``), and the replay of a copy with the old smalldatetime rows fails (negative control)."""
     facts, _ = _modules(env)
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     data = json.loads((env.tool_dir / "tools" / "tsql_target_facts.json").read_text(encoding="utf-8"))
     checked, bad = bound_roles(facts, reads, data)
     env.check("every bound row of a planned pair holds its role in the model (%d rows: min and max just inside, "
@@ -288,10 +275,6 @@ def facts_roles(env):
               len(bad) == 2 and all("smalldatetime/int" in b for b in bad), bad)
 
 
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
 def real_functions(env):
     """A scalar
     function whose result type is float computes on the double of its real argument (DECLARE @r real = 16777216;
@@ -307,15 +290,15 @@ def real_functions(env):
     for text, name in cases:
         for target, needle in (("oracle", "%s(TO_BINARY_DOUBLE(" % name), ("postgres", "AS DOUBLE PRECISION)")):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s of a real reads its double" % (target, name), result.ok and needle in sql
                       and (target == "oracle" or "%s(" % name in sql), result.refusal or sql[:300])
     result = env.translate("DECLARE @f float = 16777216; SELECT ROUND(@f, 0) + CAST(1 AS real) AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: ROUND of a float is a BINARY_DOUBLE", result.ok
               and "TO_BINARY_DOUBLE( CASE WHEN 16777216.0E0D IS NULL THEN NULL" in sql, result.refusal or sql[:300])
     result = env.translate("DECLARE @f float = 1.5; SELECT ROUND(@f, 0, 1) AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: ROUND(float, n, 1) is a BINARY_DOUBLE", result.ok
               and "TO_BINARY_DOUBLE( CASE WHEN 1.5E0D IS NULL THEN NULL" in sql
               and "TRUNC( CAST(ABS(1.5E0D) * POWER(2D," in sql, result.refusal or sql[:300])
@@ -326,25 +309,25 @@ def cot_ratio(env):
     PostgreSQL (Msg 3623) and a volatile argument is refused (named twice)."""
     for target in env.targets:
         result = env.translate("SELECT COT(e_flt) AS v FROM w_edge", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: COT is COS / SIN" % target, result.ok and "COS(" in sql and "SIN(" in sql and "TAN(" not in sql
                   and "COT(" not in sql.upper().replace("CASE", ""), result.refusal or sql[:300])
         result = env.translate("SELECT COT(RAND()) AS v", target)
-        env.check("%s: COT of a random value is refused" % target, not result.ok and result.refusal.id == "R25",
+        env.check("%s: COT of a random value is refused" % target, refused(result),
                   result.refusal or result.sql)
 
 
 def percentile_rewrite(env):
-    """The star of a PERCENTILE_CONT select is its source columns (t__.* showed the helper column
+    """The star of a PERCENTILE_CONT select is its source columns (t.* showed the helper column
     arr__ / n__); a constant fraction below 0, above 1 or NULL raises Msg 8727 and a fraction that reads a column Msg
     8726 (the rewrite gave NULL or a value); the Oracle qualifier keeps the quotes of the source name ([a b] gave
     ``a b.*``)."""
     star = "SELECT t.*, PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY t.x) OVER () AS p FROM (VALUES (10),(20)) t(x)"
     for target in env.targets:
         result = env.translate(star, target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: the star of a PERCENTILE_CONT select is its source columns" % target,
-                  result.ok and sql.startswith("SELECT t__.x, ") and "t__.*" not in sql.split(" FROM ")[0],
+                  result.ok and sql.startswith("SELECT t.x, ") and "t.*" not in sql.split(" FROM ")[0],
                   result.refusal or sql[:200])
         for text, message in (("PERCENTILE_CONT(2)", "outside of range [0, 1]"),
                               ("PERCENTILE_CONT(-0.1)", "outside of range [0, 1]"),
@@ -357,13 +340,13 @@ def percentile_rewrite(env):
                       and message in result.refusal.message, result.refusal or result.sql)
         result = env.translate("DECLARE @f float = 2; SELECT PERCENTILE_CONT(@f) WITHIN GROUP (ORDER BY x) OVER () AS v "
                                "FROM (VALUES (10),(20)) t(x)", target)
-        env.check("%s: a variable fraction of 2 is refused" % target, not result.ok, result.sql)
+        env.check("%s: a variable fraction of 2 is refused" % target, refused(result), result.refusal or result.sql)
         result = env.translate("SELECT PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY x) OVER () AS v FROM (VALUES "
                                "(10),(20)) t(x)", target)
         env.check("%s: a fraction of 0.25 translates" % target, result.ok, result.refusal)
     result = env.translate("SELECT PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY [a b].x) OVER () AS p FROM (VALUES (10),"
                            "(20)) AS [a b](x)", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: the qualifier of a quoted source keeps its quotes", result.ok and '"a b".*' in sql,
               result.refusal or sql[-200:])
 

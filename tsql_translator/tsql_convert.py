@@ -6,11 +6,12 @@ that the table does not certify (``lookup`` gives None) is refused loudly by its
 CAST of the target.
 
 The table is data. ``CONVERSIONS`` holds the entries of the generated file ``tsql_convert_allow.py``. ``allow_text``
-writes that file and
-``load_allow`` reads it back (as data: the file is parsed, never run); both read the field order ``FIELDS`` of this
-module, so the generator, the seed and the loader cannot disagree on the format. At import the module loads the file
-once; when the file is missing or malformed, ``CONVERSIONS`` stays empty (every conversion is uncertified) and
-``ALLOW_PROBLEM`` says why.
+writes that file and ``load_allow`` reads it back with every check (as data: the file is parsed, not run); both read
+the field order ``FIELDS`` of this module, so the generator, the seed and the loader cannot disagree on the format. At
+import the module takes the rows of the imported file (``_generated_table``: the bytecode of the file, not its 1.7 MB
+of text) and checks the format, the fields and the keys only; the tests compare that table with ``load_allow``. When
+the file is missing or malformed, ``CONVERSIONS`` stays empty (every conversion is uncertified) and ``ALLOW_PROBLEM``
+says why.
 
 Keys (``type_key``): a T-SQL type in lower case with its parameters and no blanks ("int", "tinyint",
 "decimal(10,2)", "varchar(max)", "datetime2(3)", "datetimeoffset(7)", "uniqueidentifier"; "real" for float(1) to
@@ -24,9 +25,8 @@ Modes are "read" and "write", or ``ANY`` for both. The syntax classes (``SYNTAXE
 * "try_cast": TRY_CAST, and TRY_CONVERT without a style (an invalid value gives NULL).
 * "assign": the conversion of a written value to its column at the conversion point (INSERT, UPDATE, MERGE).
 * "edge": the conversion of a set-operation operand or of a VALUES row to the type of its set-operation node.
-* "branch": the conversion of a CASE, IIF, and the X14
-  number owner (``tsql_expr._owner_number``, ``x14_text_operand``) in "arithmetic"; "result" and "first" still fall
-  back to a "branch" entry of the table.
+* "branch": the conversion of a result of CASE or IIF; "result" and "first" fall back to a "branch" entry of the
+  table. The number owner of X14 (``tsql_concat._owner_number``, ``x14_text_operand``) reads "arithmetic".
 
 The implicit edges of the edge pass have one class each (``EDGE_CONTEXTS``):
 "compare" (a comparison), "case_compare" (the subject and a WHEN value of a simple CASE), "in_list" (the value and
@@ -40,7 +40,7 @@ A lookup of a class falls back to the classes of ``SYNTAX_FALLBACK``: "assign", 
 contexts fall back to the "cast" entry of the same pair ("result" and "first" through "branch", "values" through
 "edge" first): SQL Server's implicit conversion of a value is its CAST unless an entry of the class itself says
 otherwise. The implicit forms were measured against the explicit CAST of each context on SQL
-Server 2022 (decision f: each implicit cell of the read-CAST matrix with its operands CAST to the type of the edge):
+Server 2022 (each implicit cell of the read-CAST matrix with its operands CAST to the type of the edge):
 every result, first, set-operation, VALUES, arithmetic, argument and LIKE context gives the CAST; a comparison
 context gives it too except a text next to a tinyint or smallint (read as an int) and a text next to a time,
 datetime2 or datetimeoffset (read with 7 fraction digits), which ``tsql_edges.compare_required`` converts so, and
@@ -72,17 +72,19 @@ the X rule functions of the casts, and ``RECIPE_DATE`` for the D rules of ``tsql
 rule takes the cast before it leaves it to that rule). ``RECIPE_LATER`` is an "assign" entry only: the conversion
 point writes no CAST, and the write rule of P12 that decides the value converts it (X15: a number into a bit column).
 
-Readers of the table: ``tsql_expr.lower_cast`` for every CAST, TRY_CAST, CONVERT and
-TRY_CONVERT of P9 (the T-SQL casts and the casts of the conversion point), and ``tsql_expr.assign_needs_cast`` /
+Readers of the table: ``tsql_casts.lower_cast`` for every CAST, TRY_CAST, CONVERT and
+TRY_CONVERT of P9 (the T-SQL casts and the casts of the conversion point), and ``tsql_assign.assign_needs_cast`` /
 ``assign_converts`` for the conversion point (``_typed_cast_needed``, ``_may_convert``): a written value gets
 ``CAST(value AS <column type>)`` unless its "assign" entry is ``RECIPE_NATIVE`` or ``RECIPE_LATER``.
 
-The seed (``seed_conversions``, written by ``python tsql_convert.py --seed``): the recipe that the X and D rules
-gave each pair of the census, ``RECIPE_REFUSE`` for the pairs that SQL Server rejects (Msg 529), no
-entry for a pair that SQL Server converts and no rule translates, and the "assign" entries of the conversion point.
+The seed (``seed_conversions``, written by ``python tools/tsql_convert_seed.py --out FILE``): the recipe that the X
+and D rules gave each pair of the census, ``RECIPE_REFUSE`` for the pairs that SQL Server rejects (Msg 529), no entry
+for a pair that SQL Server converts and no rule translates, and the "assign" entries of the conversion point.
 Its evidence ids: the write-matrix cells of a measurement (``--matrix``; PASS on that engine) and the census cell
 "J2:<source>-><target>". The read-CAST matrix measurement replaces it
 (``tools/tsql_read_cast_matrix.py --allowlist``, which reads the recipes of ``seed_conversions``).
+
+Steps P2 to P15: see ``tsql.py``.
 """
 
 import ast
@@ -113,6 +115,7 @@ RECIPE_DATE = "date"
 LOWERINGS = ("x05_cast_int", "x07_cast_text_int", "x08_try_cast", "x17_cast_bit", "x09_cast_text", "x24_cast_uuid",
              "x00_float_cast", "x00_money_cast", "x00_decimal_cast", RECIPE_DATE)
 RECIPES = (RECIPE_NATIVE, RECIPE_REFUSE, RECIPE_LATER) + LOWERINGS
+UNTESTED = "this conversion has no tested translation"
 FIELDS = ("source", "target_type", "engine", "mode", "syntax", "recipe", "domain", "validation", "rounding",
           "bounds", "failure", "copies", "evidence", "shape", "param_domain")
 TEXT_FIELDS = ("source", "target_type", "engine", "mode", "syntax", "recipe", "domain", "validation", "rounding",
@@ -125,7 +128,8 @@ ALLOW_NAMES = ("FORMAT", "GENERATED_BY", "MEASUREMENT", "FIELDS", "ENTRIES")
 ALLOW_DOC = ("Conversion allowlist of the T-SQL translator: generated data, read by ``tsql_convert.load_allow``.\n\n"
              "Written by ``tsql_convert.allow_text`` (``tools/tsql_read_cast_matrix.py --allowlist`` after a read-CAST "
              "matrix\nmeasurement). Change it through the matrix and the "
-             "generator, not by hand:\nthe loader reads the five names below as data and never runs the file.\n")
+             "generator, not by hand:\nthe package imports the five names below, and ``load_allow`` checks them as "
+             "data (literals only).\n")
 
 
 @dataclass(frozen=True)
@@ -145,7 +149,7 @@ class Conversion:
                     holds every converted value.
     ``failure``     what an invalid value gives (``FAILURES``): "raise" (an error, as SQL Server raises), "null"
                     (NULL, the TRY forms), "refuse" (the translation is refused), "none" (no value is invalid).
-    ``copies``      how many times the lowered SQL evaluates its input (more than 1 needs ``tsql_expr.once_value``
+    ``copies``      how many times the lowered SQL evaluates its input (more than 1 needs ``tsql_volatile.once_value``
                     for a random or a sequence value).
     ``evidence``    the matrix cell ids that certify the entry.
     ``shape``       the source shape that the entry certifies (``SHAPES``), ``SHAPE_ANY`` for every shape.
@@ -170,10 +174,6 @@ class Conversion:
     @property
     def key(self):
         return entry_key(self.source, self.target_type, self.engine, self.mode, self.syntax, self.shape)
-
-    @property
-    def context(self):
-        return self.mode, self.syntax
 
     def row(self):
         """The entry as a tuple in ``FIELDS`` order (the form of the generated file)."""
@@ -260,10 +260,6 @@ def param_class(side, key, other):
         return None if band is None else "%ss%d" % (band, 0 if scale == 0 else 1)
     digits = params.get("digits", 7)
     return "d0" if digits == 0 else "d7" if digits >= 7 else "d1_6"
-
-
-def _param_values(values):
-    return "|".join([str(v) for v in sorted(v for v in values if v != "max")] + (["max"] if "max" in values else []))
 
 
 def param_domain_text(source, target_type, keys):
@@ -394,6 +390,12 @@ def _key_pairs(source, target):
     return pairs
 
 
+def long_varchar(dtype):
+    key = type_key(dtype)
+    size = key_params(key).get("length") if type_family(key) == "varchar" else None
+    return isinstance(size, int) and size > TEXT_BOUND["varchar"]
+
+
 CONVERSIONS = {}
 ALLOW_PROBLEM = None
 
@@ -413,6 +415,10 @@ def lookup(source, target_type, engine, mode, syntax="cast", table=None, shape=S
     source, target_type = type_key(source), type_key(target_type)
     if source is None or target_type is None:
         return None
+    if long_varchar(source):
+        source = "varchar(max)"
+    if syntax in EDGE_CONTEXTS and long_varchar(target_type):
+        target_type = "varchar(%d)" % TEXT_BOUND["varchar"]
     pairs = _key_pairs(source, target_type)
     shapes = (shape,) if shape == SHAPE_ANY else (shape, SHAPE_ANY)
     for syntax_class in SYNTAX_FALLBACK.get(syntax, (syntax,)):
@@ -507,7 +513,7 @@ def load_allow(path=None):
 
 def allow_text(conversions, generated_by, measurement=None):
     """The text of the generated allowlist file for ``conversions`` (``Conversion`` records, or rows in ``FIELDS``
-    order), sorted by key: ``generated_by`` names the tool and its run, ``measurement`` the matrix measurement
+    order), sorted by key: ``generated_by`` names the script and its run, ``measurement`` the matrix measurement
     (its folder or id) or None for a seed. ``load_allow`` of the text gives the same records back."""
     rows = sorted(c.row() if isinstance(c, Conversion) else tuple(c) for c in conversions)
     lines = ['"""%s"""' % ALLOW_DOC, "", "FORMAT = %d" % ALLOW_FORMAT, "GENERATED_BY = %r" % (generated_by,),
@@ -538,20 +544,6 @@ J2_SOURCES = ("tinyint", "smallint", "int", "bigint", "decimal", "money", "float
 J2_TARGETS = ("tinyint", "smallint", "int", "bigint", "decimal", "money", "smallmoney", "float", "real", "bit", "char",
               "varchar", "nvarchar", "date", "time", "datetime", "smalldatetime", "datetime2", "datetimeoffset", UUID)
 MSG_529 = "SQL Server rejects it (Msg 529: the explicit conversion is not allowed)"
-MATRIX_SOURCE_TYPES = {
-    "lit_int": "int", "lit_bigint": "decimal", "lit_dec": "decimal", "lit_money": "money", "lit_float": "float",
-    "lit_text_num": "varchar", "lit_text_date": "varchar", "lit_text_uid": "varchar", "lit_bit": "bit",
-    "lit_date": "date", "lit_datetime": "datetime", "lit_datetime2": "datetime2", "lit_time": "time",
-    "lit_uid": UUID, "var_int": "int", "var_dec": "decimal", "var_money": "money", "var_float": "float",
-    "var_bit": "bit", "var_date": "date", "var_datetime": "datetime", "var_datetime2": "datetime2",
-    "var_time": "time", "var_uid": UUID, "var_text": "varchar", "getdate": "datetime", "sysdatetime": "datetime2",
-    "newid": UUID, "dateadd_col": "datetime", "dateadd_text": "datetime", "col_int": "int", "col_dec": "decimal",
-    "col_money": "money", "col_float": "float", "col_bit": "bit", "col_date": "date", "col_datetime": "datetime",
-    "col_datetime2": "datetime2", "col_uid": UUID, "col_text": "varchar", "subquery": "decimal", "case": "decimal",
-    "cast": "decimal", "text_dmy": "varchar", "text_999": "varchar", "isnull_ti_si": "tinyint",
-    "lag_ti_si": "tinyint", "isnull_int_bit_bi": "int", "rand": "float", "rand_row": "int", "chain_int_40": "int",
-    "chain_dec_40": "decimal", "seq": "bigint", "chain_text_80": "varchar", "csv_40": "varchar"}
-EVIDENCE_CELLS = 3
 
 
 def _row(recipe, domain="", validation="", rounding="", bounds="", failure="raise", copies=1):
@@ -655,20 +647,18 @@ def _datetime2_digits(key):
     return int(key[len("datetime2("):-1])
 
 
-def _seed_assign(engine=None):
-    """[(source, column type, recipe)] of the "assign" entries: the written values that need no CAST at the
-    conversion point (``RECIPE_NATIVE``: the assignment of the target equals SQL Server's; ``RECIPE_LATER``: a write
-    rule converts it). Every other pair falls back to its "cast" entry (the conversion point writes the CAST, and
-    ``lower_cast`` lowers it). Group GB adds the conversions of the base that had none: a float into
-    decimal or money, and a source wider than money or smallmoney (the range). On PostgreSQL a char or nchar value
-    into a varchar or nvarchar column is not native (``engine``): the assignment of bpchar to varchar drops the
-    trailing blanks that SQL Server keeps, so the X09 lowering writes the padded text; on
-    Oracle neither (a CHAR value into a shorter VARCHAR2 raised ORA-12899 for its blanks; X09 writes the SQL Server
-    assignment: ``_oracle_char_assigned``). On
-    Oracle a float into a real column is not native: BINARY_DOUBLE into BINARY_FLOAT gives Inf where SQL Server
-    raises Msg 232; on PostgreSQL neither: float8 into real raises its underflow at or below 2^-150
-    where SQL Server stores 0. The write then takes the CAST entry and its finalizer, which the
-    read-CAST matrix decides and the write set of the required cells certifies."""
+def _seed_assign():
+    """[(source, column type, recipe)] of the "assign" entries: the written values that need no CAST at the conversion
+    point (``RECIPE_NATIVE``: the assignment of the target equals SQL Server's; ``RECIPE_LATER``: a write rule converts
+    it). Every other pair falls back to its "cast" entry (the conversion point writes the CAST, and ``lower_cast``
+    lowers it), as a float into decimal or money and a source wider than money or smallmoney (the range). On PostgreSQL
+    a char or nchar value into a varchar or nvarchar column is not native: the assignment of bpchar to varchar drops the
+    trailing blanks that SQL Server keeps, so the X09 lowering writes the padded text; on Oracle neither (a CHAR value
+    into a shorter VARCHAR2 raised ORA-12899 for its blanks; X09 writes the SQL Server assignment:
+    ``_oracle_char_assigned``). On Oracle a float into a real column is not native: BINARY_DOUBLE into BINARY_FLOAT
+    gives Inf where SQL Server raises Msg 232; on PostgreSQL neither: float8 into real raises its underflow at or below
+    2^-150 where SQL Server stores 0. The write then takes the CAST entry and its finalizer, which the read-CAST matrix
+    decides and the write set of the required cells certifies."""
     out = []
     for column in INTS:
         out.extend((source, column, RECIPE_NATIVE) for source in INTS if INT_RANK[source] <= INT_RANK[column])
@@ -698,30 +688,10 @@ def exact_type(dtype):
     return dtype
 
 
-def matrix_evidence(path):
-    """{(source family, target family, engine): [cell id]} of the PASS cells of a write-matrix measurement
-    (``tools/tsql_write_matrix.py --measure``: one JSON line per cell), at most ``EVIDENCE_CELLS`` per key."""
-    import json
-    out = {}
-    with open(path, encoding="utf-8") as handle:
-        for line in handle:
-            cell = json.loads(line)
-            source = MATRIX_SOURCE_TYPES.get(cell.get("source"))
-            if source is None or not cell.get("type"):
-                continue
-            target = type_family(type_key(cell["type"]))
-            for engine, result in (cell.get("targets") or {}).items():
-                if engine in TARGETS and (result or {}).get("status") == "PASS":
-                    cells = out.setdefault((source, target, engine), [])
-                    if len(cells) < EVIDENCE_CELLS:
-                        cells.append("matrix:%s" % cell["id"])
-    return out
-
-
 def seed_conversions(evidence=None):
     """The seed table: [Conversion] of every pair of ``CENSUS`` x ``CENSUS`` (CAST and TRY_CAST, both modes) that
     ``_seed_cast`` gives, and the "assign" entries of ``_seed_assign`` (write mode), on both targets. ``evidence``:
-    ``matrix_evidence`` of a measurement, or None."""
+    {(source family, target family, engine): [cell id]} of a measurement (``tools/tsql_convert_seed.py``), or None."""
     evidence = evidence or {}
     out = {}
 
@@ -740,25 +710,12 @@ def seed_conversions(evidence=None):
                     row = _seed_cast(source, target, syntax == "try_cast")
                     if row is not None:
                         add(source, target, engine, ANY, syntax, row)
-        for source, target, recipe in _seed_assign(engine):
+        for source, target, recipe in _seed_assign():
             failure = "none"
             add(source, target, engine, "write", "assign",
                 _row(recipe, validation="a write rule of P12 converts it (X15)" if recipe == RECIPE_LATER else
                      "the assignment of the target equals SQL Server's", failure=failure))
     return [out[key] for key in sorted(out)]
-
-
-def write_seed(path=None, matrix=None):
-    """Write the seed table (``seed_conversions``) to ``path`` (``ALLOW_PATH`` by default) with ``allow_text``;
-    ``matrix``: a write-matrix measurement file for the evidence ids. Returns the number of entries."""
-    conversions = seed_conversions(matrix_evidence(matrix) if matrix else None)
-    origin = Path(matrix).parent.name + "/" + Path(matrix).name if matrix else "no measurement"
-    text = allow_text(conversions, "tsql_convert.py --seed: the recipes of the X and D rules, "
-                      "Msg 529 refusals and the assign entries; evidence: the write-matrix PASS cells of %s and the "
-                      "census J2 of the judges" % origin, None)
-    target = Path(path) if path is not None else ALLOW_PATH
-    target.write_text(text, encoding="utf-8")
-    return len(conversions)
 
 
 def install(table):
@@ -769,34 +726,31 @@ def install(table):
     return before
 
 
+def _generated_table():
+    """{key: Conversion} of the imported generated file (see the module text)."""
+    from . import tsql_convert_allow as generated
+    if generated.FORMAT != ALLOW_FORMAT or tuple(generated.FIELDS) != FIELDS:
+        raise ValueError("format %r with the fields %s is not format %d" % (generated.FORMAT, generated.FIELDS,
+                                                                            ALLOW_FORMAT))
+    table = {}
+    for index, row in enumerate(generated.ENTRIES):
+        if type(row) is not tuple or len(row) != len(FIELDS):
+            raise ValueError("entry %d is not a tuple of the %d fields" % (index, len(FIELDS)))
+        conversion = Conversion(*row)
+        if conversion.key in table:
+            raise ValueError("entry %d has the key %s of an earlier entry" % (index, conversion.key))
+        table[conversion.key] = conversion
+    return table
+
+
 def _install_allow():
     global ALLOW_PROBLEM
     try:
-        install(load_allow())
+        install(_generated_table())
         ALLOW_PROBLEM = None
-    except (OSError, ValueError, SyntaxError) as exc:
+    except Exception as exc:
         install({})
         ALLOW_PROBLEM = "%s: %s" % (ALLOW_PATH.name, exc)
 
 
 _install_allow()
-
-
-def main(argv=None):
-    """``python tsql_convert.py --seed [--matrix FILE] [--out FILE]``: write the seed table."""
-    import argparse
-    import sys
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    parser = argparse.ArgumentParser(description="Write the seed of the conversion table (tsql_convert_allow.py).")
-    parser.add_argument("--seed", action="store_true", required=True, help="write the seed table")
-    parser.add_argument("--matrix", help="a write-matrix measurement (JSON lines) for the evidence ids")
-    parser.add_argument("--out", help="the file to write (default: tsql_convert_allow.py next to this module)")
-    args = parser.parse_args(argv)
-    print("wrote %d entries" % write_seed(args.out, args.matrix))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
