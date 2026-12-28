@@ -2,7 +2,9 @@
 
 import ast
 import json
+import os
 import re
+import subprocess
 import sys
 from decimal import Decimal
 from fractions import Fraction
@@ -167,6 +169,30 @@ def test_read_number_text_gives_the_corpus_rows():
     ("214748.3648", "smallmoney", 294), ("x", "smallmoney", 293), ("1e2", "money", 235)])
 def test_read_number_text_errors(text, target, expected):
     assert tsql_facts.read_number_text(text, target) == tsql_facts.Raise(expected)
+
+
+LONG_NUMBERS = """
+import sys
+if sys.argv[1] == "python":
+    sys.modules["_decimal"] = None
+from fractions import Fraction
+from tsql_translator.tsql_facts import Raise, read_number_text as read
+zeros, threes, nines = "0" * 5000, "3" * 5000, "9" * 5000
+assert read(zeros + "7", "int") == 7
+assert read("-" + zeros + "7.5", "decimal(10,1)") == Fraction(-15, 2)
+assert read("0." + threes, "decimal(10,2)") == Fraction(33, 100)
+assert read("0.00" + "4" + nines, "decimal(10,2)") == 0
+assert read("0.00" + "5" + zeros, "decimal(10,2)") == Fraction(1, 100)
+assert read("0." + threes, "money") == Fraction(3333, 10000)
+assert read(zeros, "bit") == 0 and read(nines, "bit") == 1
+assert read(nines, "decimal(38,0)") == Raise(8115) and read("-" + nines, "bigint") == Raise(8115)
+"""
+
+
+@pytest.mark.parametrize("module", ["c", "python"])
+def test_a_text_of_thousands_of_digits_is_read_by_both_decimal_modules(module):
+    subprocess.run([sys.executable, "-B", "-c", LONG_NUMBERS, module], check=True, cwd=HERE.parent,
+                   env={**os.environ, "PYTHONPATH": str(HERE.parent)})
 
 
 def test_read_number_text_of_another_type():

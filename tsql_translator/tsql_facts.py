@@ -367,6 +367,18 @@ def one_space(text):
     return re.sub(" +", " ", text)
 
 
+LONGEST_PART = 400
+
+
+def _exact(text):
+    sign, digits = ("-" if "-" in text else ""), text.lstrip("+-")
+    whole, _, fraction = digits.partition(".")
+    whole = whole.lstrip("0")
+    if len(whole) > LONGEST_PART:
+        whole, fraction = "1" + "0" * LONGEST_PART, ""
+    return Fraction(Decimal("%s%s.%s" % (sign, whole or "0", fraction[:LONGEST_PART] or "0")))
+
+
 def _text_number(text, name):
     text = one_space(text)
     if name == "bit" and text.strip(" ").lower() in ("true", "false"):
@@ -375,14 +387,14 @@ def _text_number(text, name):
         if not re.fullmatch(INTEGER_TEXT, text):
             return None
         cleaned = text.replace(" ", "")
-        return Fraction(Decimal(cleaned)) if cleaned.lstrip("+-") else Fraction(0)
+        return _exact(cleaned) if cleaned.lstrip("+-") else Fraction(0)
     if name == "decimal":
-        return Fraction(Decimal(text.replace(" ", ""))) if re.fullmatch(DECIMAL_TEXT, text) else None
+        return _exact(text.replace(" ", "")) if re.fullmatch(DECIMAL_TEXT, text) else None
     if name in MONEYS:
         if not MONEY_TRY_RE.fullmatch(text):
             return None
         cleaned = re.sub(r"[^0-9.-]", "", text)
-        return Fraction(Decimal(cleaned)) if re.search(r"[0-9]", cleaned) else Fraction(0)
+        return _exact(cleaned) if re.search(r"[0-9]", cleaned) else Fraction(0)
     if not text.strip(" "):
         return Fraction(0)
     if not FLOAT_TRY_RE.fullmatch(text):

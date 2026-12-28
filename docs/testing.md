@@ -143,7 +143,7 @@ that also ran other programs. The engines ran without Docker: SQL Server 2022 CU
 
 | Check | Command | Result | Time |
 |---|---|---|---|
-| Unit checks | the tests of `python -m pytest` in 16 parts, 7 at a time, with the packages of `.[test,engines]` | 8,815 passed, 37 skipped (5 generators that need an engine, 32 rows of a test table that are for the other target) | 838 s |
+| Unit checks | the tests of `python -m pytest` in 16 parts, 8 at a time, with the packages of `.[test,engines]` | 8,817 passed, 37 skipped (5 generators that need an engine, 32 rows of a test table that are for the other target) | 602 s |
 | Engine corpus | `python tests/engines/check_tsql_engines.py --env-dir DIR --db-prefix probe --error-numbers --quiet` | 25,128 result lines: 24,118 PASS, 376 KNOWN, 614 SKIP, 20 FAIL | 984 s |
 | Fuzzer | `python tools/tsql_v01_fuzz.py --env-dir DIR --seed 1229 --count 2400` | 2,400 scripts: 1,280 equal, 1,034 refused, 85 owned by a documented class (W30, W01 and others), 1 loud (`loud_error`), 0 silent | 154 s |
 
