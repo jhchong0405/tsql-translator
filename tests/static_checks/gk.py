@@ -1,28 +1,19 @@
-"""Static checks of group gk (no engine, no database).
+"""Static checks of result types and stored forms: the scale that the judge reads, datetimeoffset texts and
+uniqueidentifier texts on Oracle, bit comparisons on PostgreSQL, the result types of ROUND, ABS and POWER, and the
+bounds of real. No engine, no database.
 """
 
-import importlib
 import json
-import sys
 from decimal import Decimal
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _engine_module(env):
-    path = str(env.tool_dir / "tests")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module("tsql_engine")
+from .helpers import sql_of, tool
 
 
 def judge_scale(env):
     """The strict judge reads an Oracle value of a column described with scale
     0 at its own scale when the value has a fraction (Oracle describes CASE WHEN 1 = 1 THEN 12.35 ELSE e_dec END as
     NUMBER(38,0) and returns 12.35); every other column keeps its rule."""
-    eng = _engine_module(env)
+    eng = tool("tsql_engine")
     info = (["DB_TYPE_NUMBER", "DB_TYPE_NUMBER"], [0, 0])
     rows = [[Decimal("12.35"), Decimal("12")]]
     types, scales = eng.own_scales("oracle", info, rows)
@@ -55,7 +46,7 @@ def derived_dto(env):
     cells certify the pair)."""
     for text, needle in DERIVED_DTO:
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s reads the shown text" % text[:70], result.ok and needle in sql
                   and "CAST(c.x AS TIMESTAMP(9))" not in sql, result.refusal or sql)
     for target_type in ("date", "datetime"):
@@ -90,12 +81,12 @@ def bit_compares(env):
     with 0 and 1 keep the X15 boolean literals; Oracle (NUMBER(1)) keeps the compare as it is."""
     for text, needle in BIT_COMPARES + BIT_KEPT:
         result = env.translate(text, "postgres")
-        env.check("postgres: %s has %s" % (text[:70], needle), result.ok and needle in _flat(result.sql),
-                  result.refusal or _flat(result.sql))
+        env.check("postgres: %s has %s" % (text[:70], needle), result.ok and needle in sql_of(result),
+                  result.refusal or sql_of(result))
     for text, _ in BIT_COMPARES:
         result = env.translate(text, "oracle")
         env.check("oracle: %s has no integer form" % text[:70], result.ok and "CAST(IS_ACTIVE" not in
-                  _flat(result.sql).upper(), result.refusal or _flat(result.sql))
+                  sql_of(result).upper(), result.refusal or sql_of(result))
 
 
 UUID_WRITES = (
@@ -113,7 +104,7 @@ def uuid_writes(env):
     that form; a column that no catalogue types stays as it is (a known difference)."""
     for text in UUID_WRITES:
         result = env.translate(text, "oracle", mode="write")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s writes the upper-case text" % text[:60], result.ok
                   and "'6F9619FF-8B86-D011-B42D-00C04FC964FF'" in sql and "6f9619ff" not in sql, result.refusal or sql)
     cases = json.loads((env.corpus / "dml.json").read_text(encoding="utf-8"))["cases"]
@@ -146,12 +137,12 @@ def function_results(env):
     of X20 and X21 read it (ROUND(255 tinyint, -1) is the int 260; DEGREES of a smallmoney is money)."""
     for text, target, needle in RESULT_FORMS:
         result = env.translate(text, target)
-        env.check("%s: %s has %s" % (target, text[:60], needle), result.ok and needle in _flat(result.sql),
-                  result.refusal or _flat(result.sql))
+        env.check("%s: %s has %s" % (target, text[:60], needle), result.ok and needle in sql_of(result),
+                  result.refusal or sql_of(result))
     from tsql_translator import tsql_base
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     for name, source, want in MEASURED_RESULTS:
-        got = tsql_expr.function_result_type(name, tsql_base.build_type(source))
+        got = tsql_types.function_result_type(name, tsql_base.build_type(source))
         env.check("%s(%s) is %s" % (name, source, want), got == tsql_base.build_type(want),
                   got.sql(dialect="tsql") if got is not None else None)
 
@@ -170,12 +161,12 @@ def real_bounds(env):
     for text, needle in REAL_BOUNDS:
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s keeps %s" % (target, text[:50], needle), result.ok and needle in _flat(result.sql),
-                      result.refusal or _flat(result.sql))
+            env.check("%s: %s keeps %s" % (target, text[:50], needle), result.ok and needle in sql_of(result),
+                      result.refusal or sql_of(result))
     for target in env.targets:
         result = env.translate("DECLARE @r real = 3.4028235677973366E38; SELECT @r AS v", target)
         env.check("%s: the binary32 midpoint past the largest real raises Msg 232" % target, not result.ok
-                  and "Msg 232" in result.refusal.message, result.refusal or _flat(result.sql))
+                  and "Msg 232" in result.refusal.message, result.refusal or sql_of(result))
 
 
 
@@ -209,7 +200,7 @@ def real_variables(env):
     for text, oracle, postgres in forms:
         for target, needle in (("oracle", oracle), ("postgres", postgres)):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s computes in real" % (target, text[:60]), result.ok and needle in sql,
                       result.refusal or sql)
     for target in env.targets:

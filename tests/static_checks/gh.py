@@ -1,16 +1,19 @@
-"""Static checks of group GH of (edges): the edge pass ``tsql_edges`` (the signatures, the
-edge plans, the ledger), the implicit contexts of ``lower_cast``, the second owners that go (``TO_FIRST``,
-``_value_for_type``, the edge branches of X14, X16, X24, X29 and ``union_lossy``) and the parent recipes of D14.
+"""Static checks of the edge pass ``tsql_edges``: the handlers, the edge plans, the ledger, the implicit contexts of
+``lower_cast``, the second owners that go (``TO_FIRST``, ``_value_for_type``, the edge branches of X14, X16, X24, X29
+and ``union_lossy``) and the parent recipes of D14.
 
-The checks: every operator class of the corpus parse has a signature or is transparent; the second owners are gone
-or call the owner; the edge table and the conversion owner read the edge contexts; the checks and the forms of design
-A by their translation needle or refusal on each target; and negative
-controls through the production code: a disabled D14 or X14 leaves an obligation that the ledger refuses, a pass
-without the ISNULL handler leaves the date edge native, and a node class without a signature refuses mixed types.
+The checks: every operator class of the corpus parse has a handler or is transparent; the second owners are gone or
+call the owner; the edge table and the conversion owner read the edge contexts; the forms of each edge by their
+translation needle or refusal on each target; and negative controls through the production code: a disabled D14 or X14
+leaves an obligation that the ledger refuses, a pass without the ISNULL handler leaves the date edge native, and a
+node class without a handler refuses mixed types.
 """
 
 import ast
-import json
+
+from . import source_index
+from .helpers import absent, refused, sql_of
+from .source_index import calls_of
 
 EDGE_FORMS = [
     ("ISNULL(date, GETDATE()) converts GETDATE() to the date", "read",
@@ -39,9 +42,9 @@ EDGE_FORMS = [
      "SELECT CASE WHEN id = 1 THEN s_dec ELSE '1.555' END FROM w_matrix", "both", "ELSE 1.56|ELSE 1.56"),
     ("a text result of an int CASE raises at run time where SQL Server raises", "read",
      "SELECT CASE WHEN id = 1 THEN s_int ELSE '1.5' END FROM w_matrix", "postgres", "CAST('x' || '1.5'"),
-    ("E5 BETWEEN of a varchar with decimal bounds converts the varchar", "read",
+    ("BETWEEN of a varchar with decimal bounds converts the varchar", "read",
      "SELECT id FROM w_matrix WHERE s_vc BETWEEN 1.5 AND 2.5", "postgres", "AS DECIMAL) END BETWEEN 1.5 AND 2.5"),
-    ("E5 ANY of a varchar with a decimal subquery converts the varchar", "read",
+    ("ANY of a varchar with a decimal subquery converts the varchar", "read",
      "SELECT id FROM w_matrix WHERE s_vc = ANY (SELECT CAST(2.5 AS decimal(2,1)) FROM w_matrix)", "oracle",
      "AS NUMBER(2, 1)) WHEN NOT S_VC IS NULL"),
     ("a text column against a uniqueidentifier is checked as SQL Server converts it", "read",
@@ -51,14 +54,14 @@ EDGE_FORMS = [
     ("R1 NULLIF of a text and a uniqueidentifier returns the text", "read",
      "SELECT NULLIF('00000000-0000-0000-0000-000000000001tail', CAST('00000000-0000-0000-0000-000000000002' AS "
      "uniqueidentifier))", "both", "ELSE '00000000-0000-0000-0000-000000000001tail'"),
-    ("design A: a simple CASE of a datetime2 and a datetime is the exact comparison of D14", "read",
+    ("a simple CASE of a datetime2 and a datetime is the exact comparison of D14", "read",
      "SELECT CASE s_dt2 WHEN s_dtm THEN 1 ELSE 0 END FROM w_matrix", "postgres",
      "CEIL(ROUND(EXTRACT(SECOND FROM s_dtm) * 300) / 300 * 1000000)"),
-    ("design A: CHOOSE converts its values to their union type", "read",
+    ("CHOOSE converts its values to their union type", "read",
      "SELECT CHOOSE(1, s_dtm, s_dt2) FROM w_matrix", "postgres", "ROUND(EXTRACT(SECOND FROM s_dtm) * 300) / 300, 6)"),
-    ("design A: an IN list with a D14 pair is the OR of its comparisons", "read",
+    ("an IN list with a D14 pair is the OR of its comparisons", "read",
      "SELECT id FROM w_matrix WHERE s_dt2 IN (s_dtm, s_date)", "postgres", "OR s_dt2 = s_date"),
-    ("design A: NULLIF of a datetime and a datetime2 compares exactly and returns the datetime", "read",
+    ("NULLIF of a datetime and a datetime2 compares exactly and returns the datetime", "read",
      "SELECT NULLIF(s_dtm, s_dt2) FROM w_matrix", "postgres", "ELSE s_dtm"),
     ("an int replacement of a decimal ISNULL shows the decimal scale on PostgreSQL", "read",
      "SELECT ISNULL(s_dec, 0) FROM w_matrix", "both", "COALESCE(s_dec, 0.00)|COALESCE(S_DEC, 0)"),
@@ -73,21 +76,21 @@ EDGE_FORMS = [
 
 LAZY_RAISE = "+ 10 + 0 * PG_BACKEND_PID() AS DECIMAL(1, 0))|+ 10 AS NUMBER(1))"
 EDGE_LAZY = [
-    ("decision k: an ISNULL replacement out of the decimal range raises when it is read (R3 before)", "read",
+    ("an ISNULL replacement out of the decimal range raises when it is read", "read",
      "SELECT ISNULL(CAST(NULL AS decimal(5,2)), '123456789012345678901234567890')", "both", LAZY_RAISE),
-    ("decision k: an ISNULL number replacement out of the decimal range raises when it is read (R3 before)", "read",
+    ("an ISNULL number replacement out of the decimal range raises when it is read", "read",
      "SELECT ISNULL(s_dec, 123456) FROM w_matrix", "both", LAZY_RAISE),
-    ("decision k: COALESCE(tinyint, '300') raises when the text is read (E4 before)", "read",
+    ("COALESCE(tinyint, '300') raises when the text is read", "read",
      "SELECT COALESCE(t_ti, '300') FROM w_matrix", "both", LAZY_RAISE),
-    ("decision k: a CASE branch out of the decimal range raises when it is read", "read",
+    ("a CASE branch out of the decimal range raises when it is read", "read",
      "SELECT CASE WHEN id = 1 THEN s_dec ELSE '12345678' END FROM w_matrix", "both", LAZY_RAISE),
-    ("decision k: a union operand out of the decimal range raises when its row is read", "read",
+    ("a union operand out of the decimal range raises when its row is read", "read",
      "SELECT u.x FROM (SELECT s_dec AS x FROM w_matrix UNION ALL SELECT '12345678' FROM w_matrix WHERE id = 0) AS u",
      "both", LAZY_RAISE),
 ]
 
 EDGE_REFUSED = [
-    ("decision k keeps the VALUES row: a VALUES text past the union precision", "read",
+    ("a VALUES text past the union precision", "read",
      "SELECT d.x FROM (VALUES (CAST(12.5 AS decimal(7,2))), ('12345678')) AS d(x)", "both", "8115"),
     ("a VALUES text past the union precision", "write",
      "INSERT INTO t_kv (k, v, n) VALUES ('a', 1.0, 1), ('b', '123456789012345678901234567890', 2)", "both", "8115"),
@@ -95,8 +98,9 @@ EDGE_REFUSED = [
      "INSERT INTO t_kv (k, v, n) VALUES ('a', 1, 1), ('b', '2147483648', 2)", "both", "Msg 248"),
     ("a text column against a uniqueidentifier on Oracle", "read",
      "SELECT m.id FROM w_matrix m WHERE m.s_uid = m.s_vc", "oracle", "uniqueidentifier"),
-    ("design A: an IN subquery of a datetime2 and a datetime on PostgreSQL", "read",
-     "SELECT id FROM w_matrix WHERE s_dt2 IN (SELECT s_dtm FROM w_matrix)", "postgres", "ANY or ALL subquery"),
+    ("an IN subquery of a datetime2 and a datetime on PostgreSQL", "read",
+     "SELECT id FROM w_matrix WHERE s_dt2 IN (SELECT s_dtm FROM w_matrix)", "postgres",
+     "the IN subquery compares a datetime"),
     ("the datetimeoffset scope cut of a non-literal comparison", "read",
      "SELECT id FROM w_matrix WHERE SYSDATETIMEOFFSET() > s_dt2", "both", "not supported yet"),
     ("fail closed: a comparison of an xml value and a text (no type of highest precedence)", "read",
@@ -124,110 +128,76 @@ SECOND_OWNERS = ("TO_FIRST", "_value_for_type", "_literal_for_type", "_replace_b
                  "_literal_number_side")
 
 
-def _refused(result, rid="R25"):
-    return result is not None and not result.ok and result.refusal.id == rid
-
-
 def _targets(env, target):
     return env.targets if target == "both" else (target,)
 
 
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _calls(function):
-    names = set()
-    for node in ast.walk(function):
-        if isinstance(node, ast.Call):
-            target = node.func
-            if isinstance(target, ast.Name):
-                names.add(target.id)
-            elif isinstance(target, ast.Attribute):
-                names.add(target.attr)
-    return names
-
-
-def _corpus_classes(env, sqlglot, exp, seen):
-    """{operator class: the first case id} of the parse of every corpus case."""
-    for path in sorted(env.corpus.glob("*.json")):
-        doc = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(doc, dict) or "cases" not in doc:
-            continue
-        for case in doc["cases"]:
-            try:
-                trees = sqlglot.parse(case.get("tsql") or "", read="tsql")
-            except Exception:  # noqa: BLE001
-                continue
-            for tree in trees:
-                for node in (tree.walk() if tree is not None else ()):
-                    if isinstance(node, (exp.Binary, exp.Func, exp.Predicate, exp.Unary)):
-                        seen.setdefault(type(node), case.get("id"))
-
-
-def signatures(env):
-    """Every operator class (``tsql_edges._operator``) of the parse of the corpus has a handler (a signature) or is
-    transparent; every handler class has a signature; the contexts of the signatures are edge contexts."""
+def handlers(env):
+    """Every operator class (``tsql_edges._operator``) of the parse of the corpus has a handler or is transparent, and
+    no class is both. The parse is the translator's own one, so each case that a target translates must have it."""
     import logging
 
-    import sqlglot
     from sqlglot import exp
 
     from tsql_translator import tsql_edges
-    seen = {}
+    from . import owner_scan
+    seen, lost = {}, []
     logger = logging.getLogger("sqlglot")
     level = logger.level
     logger.setLevel(logging.ERROR)
     try:
-        _corpus_classes(env, sqlglot, exp, seen)
+        for case, tree, own in owner_scan.corpus_parses(env.tool_dir):
+            if not own and any(owner_scan.translated(case, target) for target in env.targets):
+                lost.append(case["id"])
+            for node in (tree.walk() if tree is not None else ()):
+                if isinstance(node, (exp.Binary, exp.Func, exp.Predicate, exp.Unary)):
+                    seen.setdefault(type(node), case["id"])
     finally:
         logger.setLevel(level)
+    env.check("every corpus case that a target translates has the parse of the translator", not lost, lost[:8])
     missing = sorted("%s (%s)" % (cls.__name__, case) for cls, case in seen.items()
                      if cls not in tsql_edges.HANDLERS and cls not in tsql_edges.TRANSPARENT)
-    env.check("every operator class of the corpus parse has a signature or is transparent (%d classes)" % len(seen),
+    env.check("every operator class of the corpus parse has a handler or is transparent (%d classes)" % len(seen),
               not missing, missing[:8])
-    unsigned = sorted(cls.__name__ for cls in tsql_edges.HANDLERS if cls not in tsql_edges.SIGNATURES)
-    env.check("every class of the edge pass has a signature", not unsigned, unsigned)
     both = sorted(cls.__name__ for cls in tsql_edges.HANDLERS if cls in tsql_edges.TRANSPARENT)
-    env.check("no class is both signed and transparent", not both, both)
-    contexts = sorted({slot.context for slots in tsql_edges.SIGNATURES.values() for slot in slots}
-                      - set(tsql_edges.CONTEXTS))
-    env.check("the signatures name edge contexts only", not contexts, contexts)
+    env.check("no class has a handler and is transparent", not both, both)
 
 
 def second_owners(env):
     """The second owners of the edges are gone, or they call the owner (``tsql_edges``)."""
     from tsql_translator import tsql_expr
-    left = [name for name in SECOND_OWNERS if hasattr(tsql_expr, name)]
-    env.check("tsql_expr no longer defines the second edge owners (%s)" % ", ".join(SECOND_OWNERS), not left, left)
-    x29 = env.function("tsql_expr.py", "x29_union_types")
-    builds = sorted(_calls(x29) & {"Cast", "_edge_cast", "_wrap_value", "wrap_in_place", "l01_cast"}) \
+    left = [name for name in SECOND_OWNERS if not absent(name)]
+    env.check("no translator module defines the second edge owners (%s)" % ", ".join(SECOND_OWNERS), not left, left)
+    x29 = source_index.function("x29_union_types")
+    builds = sorted(calls_of(x29) & {"Cast", "_edge_cast", "_wrap_value", "wrap_in_place", "l01_cast"}) \
         if x29 is not None else ["missing"]
     env.check("X29 selects no edge and builds no cast (the edge pass does)", not builds, builds)
-    lossy = env.function("tsql_expr.py", "union_lossy")
-    env.check("tsql_expr.union_lossy is a caller of tsql_edges.union_lossy",
-              lossy is not None and "union_lossy" in _calls(lossy) and len(lossy.body) <= 2, ast.dump(lossy)[:200]
+    lossy = source_index.function("union_lossy", "tsql_setops.py")
+    aliases = source_index.imported(source_index.tree_of("tsql_setops.py"))
+    called = {aliases.get(name, (None, name))[1] for name in calls_of(lossy)}
+    env.check("tsql_setops.union_lossy is a caller of tsql_changes.union_lossy",
+              lossy is not None and "union_lossy" in called and len(lossy.body) <= 2, ast.dump(lossy)[:200]
               if lossy is not None else "missing")
     rules = [rule for rule in tsql_expr.EXPR_RULES if getattr(rule.fn, "__name__", "") == "x14_text_number"]
     from sqlglot import exp
     nodes = set(rules[0].nodes) if rules else set()
     env.check("X14 of the node walk keeps only the blank text of * - / % (CASE, COALESCE, IN and the comparisons are "
               "edges of the edge pass)", rules and nodes == {exp.Mul, exp.Sub, exp.Div, exp.Mod}, nodes)
-    conversion = env.function("tsql_expr.py", "_conversion")
-    calls = _calls(conversion) if conversion is not None else set()
+    conversion = source_index.function("_conversion")
+    calls = calls_of(conversion) if conversion is not None else set()
     env.check("the conversion owner reads the implicit contexts and the edge table (lower_cast)",
               {"implicit_context", "edge_table", "needs_guard", "range_guard"} <= calls, sorted(calls)[:20])
-    d14 = env.function("tsql_dates.py", "d14_compare")
-    env.check("D14 discharges the obligations of the edge pass", d14 is not None and "discharge" in _calls(d14))
-    operand = env.function("tsql_expr.py", "x14_text_operand")
+    d14 = source_index.function("d14_compare")
+    env.check("D14 discharges the obligations of the edge pass", d14 is not None and "discharge" in calls_of(d14))
+    operand = source_index.function("x14_text_operand")
     env.check("X14 (x14_text_operand) discharges the obligations of the text operands",
-              operand is not None and "discharge" in _calls(operand))
+              operand is not None and "discharge" in calls_of(operand))
 
 
 def edge_table(env):
-    """The edge contexts read the generated table through ``tsql_edges.edge_table``: the entries of policy E3 decide
-    a date into datetime of a result edge and of an assignment, the CAST entry still refuses the explicit CAST; an
-    empty generated table certifies nothing."""
+    """The edge contexts read the generated table through ``tsql_edges.edge_table``: the entries of the date range
+    guard decide a date into datetime of a result edge and of an assignment, the CAST entry still refuses the explicit
+    CAST; an empty generated table certifies nothing."""
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_edges
     for engine in tsql_convert.TARGETS:
@@ -241,12 +211,8 @@ def edge_table(env):
         plain = tsql_convert.lookup("date", "datetime", engine, "read", "cast")
         env.check("%s: the explicit CAST of date to datetime keeps the entry of the generated table" % engine,
                   cast is plain, (cast, plain))
-    original = tsql_convert.CONVERSIONS
-    try:
-        tsql_convert.CONVERSIONS = {}
+    with env.patched("CONVERSIONS", {}):
         env.check("an empty generated table gives an empty edge table", not tsql_edges.edge_table())
-    finally:
-        tsql_convert.CONVERSIONS = original
 
 
 def item_forms(env):
@@ -256,54 +222,53 @@ def item_forms(env):
         for one in _targets(env, target):
             want = needle.split("|")[0 if one == "postgres" else -1]
             result = env.translate(text, one, mode=mode)
-            env.check("%s: %s" % (one, label), result.ok and want in _flat(result.sql), result.refusal or result.sql)
+            env.check("%s: %s" % (one, label), result.ok and want in sql_of(result), result.refusal or result.sql)
     for label, mode, text, target, needle in EDGE_LAZY:
         for one in _targets(env, target):
             want = needle.split("|")[0 if one == "postgres" else -1]
             result = env.translate(text, one, mode=mode)
-            env.check("%s: %s" % (one, label), result.ok and want in _flat(result.sql), result.refusal or result.sql)
+            env.check("%s: %s" % (one, label), result.ok and want in sql_of(result), result.refusal or result.sql)
     for label, mode, text, target, needle in EDGE_REFUSED:
         for one in _targets(env, target):
             result = env.translate(text, one, mode=mode)
-            env.check("%s: %s is refused" % (one, label), _refused(result) and needle in result.refusal.message,
+            env.check("%s: %s is refused" % (one, label), refused(result, needle),
                       result.refusal or result.sql)
     pg = env.schema("dml", "postgres", name="pg_subset")
     for text, needle in F4_FORMS:
         result = env.translate(text, "postgres", mode="write", schema=pg)
-        env.check("postgres: F4 %s translates with each value in its jsonb object" % text,
-                  result.ok and needle in _flat(result.sql), result.refusal or result.sql)
+        env.check("postgres: %s translates with each value in its jsonb object" % text,
+                  result.ok and needle in sql_of(result), result.refusal or result.sql)
     text = "INSERT INTO res_country (code, name) VALUES ('ZZ', 'Zed'), ('ZY', 5)"
     result = env.translate(text, "postgres", mode="write", schema=pg)
-    env.check("postgres: F4 %s is refused as SQL Server raises (Msg 245), not by an internal check" % text,
-              _refused(result) and "cannot convert 'Zed' to int" in result.refusal.message
-              and "internal" not in result.refusal.message, result.refusal or result.sql)
+    env.check("postgres: %s is refused as SQL Server raises (Msg 245), not by an internal check" % text,
+              refused(result, "cannot convert 'Zed' to int"), result.refusal or result.sql)
 
 
 def controls(env):
     """Negative controls through the production code: a disabled D14 or X14 leaves an obligation that the ledger
     refuses (R25 internal); without the ISNULL handler of the edge pass the date edge stays native; a node class
-    without a signature whose children are in different families is refused."""
+    without a handler whose children are in different families is refused."""
     from sqlglot import exp
 
     from tsql_translator import tsql_base
     from tsql_translator import tsql_edges
     result = env.translate("SELECT id FROM w_matrix WHERE s_dt2 = s_dtm", "postgres", disabled=("D14",))
     env.check("control: with D14 disabled the D14 obligation is refused by the ledger",
-              _refused(result) and "edge ledger" in result.refusal.message, result.refusal or result.sql)
+              refused(result, "check of the implicit conversions", internal=True), result.refusal or result.sql)
     result = env.translate("SELECT '5' / 2", "oracle", disabled=("X14",))
     env.check("control: with X14 disabled the obligation of the text operand is refused by the ledger",
-              _refused(result) and "edge ledger" in result.refusal.message, result.refusal or result.sql)
+              refused(result, "check of the implicit conversions", internal=True), result.refusal or result.sql)
     text = "SELECT ISNULL(s_date, GETDATE()) FROM w_matrix"
     original = tsql_edges.HANDLERS.pop(exp.Coalesce)
     try:
         result = env.translate(text, "postgres")
-        env.check("control: without the ISNULL handler of the edge pass GETDATE() stays a timestamp (E1 comes back)",
-                  result.ok and "CAST(LOCALTIMESTAMP(3) AS DATE)" not in _flat(result.sql), result.refusal or result.sql)
+        env.check("control: without the ISNULL handler of the edge pass GETDATE() stays a timestamp",
+                  result.ok and "CAST(LOCALTIMESTAMP(3) AS DATE)" not in sql_of(result), result.refusal or result.sql)
     finally:
         tsql_edges.HANDLERS[exp.Coalesce] = original
     result = env.translate(text, "postgres")
     env.check("control: with the handler back the date edge converts", result.ok and "CAST(LOCALTIMESTAMP(3) AS DATE)"
-              in _flat(result.sql), result.refusal or result.sql)
+              in sql_of(result), result.refusal or result.sql)
 
     class Context:
         def __init__(self):
@@ -319,7 +284,7 @@ def controls(env):
         tsql_edges._fail_closed(node, rc)
     except tsql_base.RefuseError:
         pass
-    env.check("control: a node class without a signature whose children are text and int is refused",
+    env.check("control: a node class without a handler whose children are text and int is refused",
               exp.Levenshtein not in tsql_edges.TRANSPARENT and rc.refusals and rc.refusals[-1][0] == "R25",
               rc.refusals)
 
@@ -333,7 +298,7 @@ def shapes(env):
 
     from tsql_translator import tsql_dialects
     from tsql_translator import tsql_edges
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_base
     wrong = []
     for text, want in SHAPES:
         tree = sqlglot.parse_one("SELECT CAST(%s AS int) AS v FROM w_matrix" % text, read=tsql_dialects.TsqlX)
@@ -342,35 +307,32 @@ def shapes(env):
             wrong.append((text, found))
     env.check("shape_of: a literal (N'..', negative, in parentheses, NULL), a column and an expression", not wrong,
               wrong)
-    cast = tsql_edges.implicit_cast(exp.Literal.number(1), tsql_expr.build_type("decimal(5,2)"), "result", "literal")
+    cast = tsql_edges.implicit_cast(exp.Literal.number(1), tsql_base.build_type("decimal(5,2)"), "result", "literal")
     env.check("an implicit cast carries its context and the edge shape",
               tsql_edges.implicit_context(cast) == "result" and tsql_edges.cast_shape(cast, cast.this) == "literal")
-    conversion = env.function("tsql_expr.py", "_conversion")
+    conversion = source_index.function("_conversion")
     lookups = [node for node in ast.walk(conversion) if isinstance(node, ast.Call)
                and isinstance(node.func, ast.Attribute) and node.func.attr == "lookup"] if conversion else []
     env.check("every lookup of the conversion owner names the source shape (%d)" % len(lookups),
               lookups and all(any(k.arg == "shape" for k in call.keywords) for call in lookups), len(lookups))
     for name in ("_owner_number", "x14_text_operand"):
-        function = env.function("tsql_expr.py", name)
+        function = source_index.function(name)
         env.check("%s builds the cast of the edge context arithmetic" % name,
-                  function is not None and "implicit_cast" in _calls(function))
-    m02 = env.function("tsql_dml.py", "_union_ps")
+                  function is not None and "implicit_cast" in calls_of(function))
+    m02 = source_index.function("_union_ps")
     env.check("M02 takes the union type of a VALUES column from the owner of the VALUES type (values_type)",
-              m02 is not None and "values_type" in _calls(m02))
-    owner = env.function("tsql_expr.py", "values_type")
+              m02 is not None and "values_type" in calls_of(m02))
+    owner = source_index.function("values_type")
     env.check("the owner of the VALUES type is the union owner with the int-literal rule of every context",
-              owner is not None and "_precedence_type" in _calls(owner) and "rows=" not in ast.unparse(owner))
+              owner is not None and "_precedence_type" in calls_of(owner) and "rows=" not in ast.unparse(owner))
     result = env.translate("INSERT INTO t_kv (k, v, n) VALUES ('a', 1, 1), ('b', 2.5, 2), ('c', '123', 3)",
                            "postgres", mode="write")
     env.check("VALUES ('a', 1, 1), ('b', 2.5, 2), ('c', '123', 3) is refused as Msg 8115 of "
               "decimal(2,1) (SQL Server 2022 raises it in a derived table and an INSERT into a temporary table; "
               "the INSERT into a table that simple parameterization types as int stores '123.0')",
               not result.ok and "decimal(2,1)" in result.refusal.message, result.refusal or result.sql)
-    readers = [("tsql_expr.py", "_group_union"), ("tsql_expr.py", "_source_output_type"),
-               ("tsql_expr.py", "_values_types"), ("tsql_expr.py", "sequence_union_problem"),
-               ("tsql_query.py", "_values_output")]
-    missing = [name for path, name in readers if env.function(path, name) is None
-               or "values_type" not in _calls(env.function(path, name))]
+    readers = ("_group_union", "_source_output_type", "_values_types", "sequence_union_problem", "_values_output")
+    missing = [name for name in readers if "values_type" not in calls_of(source_index.function(name))]
     env.check("the VALUES readers (conversion point, derived VALUES, X29 and edge-pass VALUES, sequence check, the * "
               "of a VALUES source) ask the owner of the VALUES type", not missing, missing)
 
@@ -396,17 +358,14 @@ def copy_control(env):
                     node.replace(twin)
         return run
 
-    try:
-        tsql_edges.elaborate = copying(False)
+    with env.patched("elaborate", copying(False)):
         kept = env.translate(text, "postgres")
-        tsql_edges.elaborate = copying(True)
+    with env.patched("elaborate", copying(True)):
         stripped = env.translate(text, "postgres")
-    finally:
-        tsql_edges.elaborate = original
     env.check("control: copies of the E01 comparisons keep their D14 obligations (the edge id)",
-              kept.ok and "CEIL(ROUND(EXTRACT(SECOND FROM s_dtm)" in _flat(kept.sql), kept.refusal or kept.sql)
+              kept.ok and "CEIL(ROUND(EXTRACT(SECOND FROM s_dtm)" in sql_of(kept), kept.refusal or kept.sql)
     env.check("control: copies without the edge id leave the D14 obligation open (the ledger refuses)",
-              _refused(stripped) and "edge ledger" in stripped.refusal.message, stripped.refusal or stripped.sql)
+              refused(stripped, "check of the implicit conversions", internal=True), stripped.refusal or stripped.sql)
 
 
 def context_controls(env):
@@ -415,7 +374,7 @@ def context_controls(env):
     comparison."""
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_edges
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_base
     cases = [
         ("arithmetic", "varchar(20)", "int", "SELECT order_no * 2 FROM orders",
          "SELECT order_id FROM orders WHERE order_no = 2"),
@@ -425,8 +384,8 @@ def context_controls(env):
          "SELECT id FROM w_matrix WHERE s_vc BETWEEN 2.5 AND 2.5"),
     ]
     for context, source, target, text, other in cases:
-        key_source = tsql_convert.type_key(tsql_expr.build_type(source))
-        key_target = tsql_convert.type_key(tsql_expr.build_type(target))
+        key_source = tsql_convert.type_key(tsql_base.build_type(source))
+        key_target = tsql_convert.type_key(tsql_base.build_type(target))
         entry = tsql_convert.Conversion(source=key_source, target_type=key_target, engine="postgres",
                                         mode=tsql_convert.ANY, syntax=context, recipe=tsql_convert.RECIPE_REFUSE,
                                         validation="control of gh.context_controls", failure="refuse", copies=0,
@@ -438,7 +397,7 @@ def context_controls(env):
         finally:
             del tsql_edges.EDGE_ENTRIES[entry.key]
         env.check("control: a refuse entry of the context %s refuses %s" % (context, text),
-                  _refused(result) and "control of gh.context_controls" in result.refusal.message,
+                  refused(result, "control of gh.context_controls"),
                   result.refusal or result.sql)
         env.check("control: the refuse entry of the context %s does not refuse %s (another context)" % (context, other),
                   second.ok or "control of gh.context_controls" not in second.refusal.message,
@@ -456,7 +415,7 @@ UNKNOWN_CHILD_KEPT = ["SELECT 1 AS k FROM nosuch WHERE a = 5",
 
 
 def unknown_children(env):
-    """Decision j: in a typed statement an
+    """In a typed statement an
     edge whose child has no known type is refused (R25, the type is not known), also a result and a set-operation
     edge; in a statement with an untyped table (W19) it stays an identity edge, and a value that no edge converts is
     kept (a bare output; an arithmetic operand, for which the edge pass records no edge). The owner types ISNUMERIC
@@ -465,7 +424,7 @@ def unknown_children(env):
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: an edge of a child of unknown type in a typed statement is refused: %s" % (target, text),
-                      _refused(result) and "is not known here" in result.refusal.message, result.refusal or result.sql)
+                      refused(result, "is not known here"), result.refusal or result.sql)
     for text in UNKNOWN_CHILD_KEPT:
         for target in env.targets:
             result = env.translate(text, target)
@@ -473,5 +432,5 @@ def unknown_children(env):
                       % (target, text), result.ok, result.refusal)
 
 
-CHECKS = [signatures, second_owners, edge_table, item_forms, controls, shapes, context_controls, copy_control,
+CHECKS = [handlers, second_owners, edge_table, item_forms, controls, shapes, context_controls, copy_control,
           unknown_children]

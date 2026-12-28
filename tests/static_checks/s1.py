@@ -1,34 +1,34 @@
-"""Static checks of group s1. No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle
-XE 18c and PostgreSQL 16).
+"""Static checks of variables without a catalogue, of the type of AT TIME ZONE, and of the output names in ORDER BY.
+No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle XE 18c and PostgreSQL 16).
 
-* ``no_catalogue_variable_forms`` (item K1, both targets): with no catalogue (``schema`` None, W19 "all tables") the
-  value of a variable keeps its declared type (``tsql._take_type``: the branch of ``p7_types`` with no catalogue
-  annotates a copy and takes its types, as ``type_tree`` does, so the ``tsql_type`` mark of a V01 value survives).
-  For each declared type family the translation of the value with no catalogue equals its translation with the
-  fixture catalogue (names compared in upper case) in the select list, in WHERE against a column and inside
-  arithmetic. Measured: ``DECLARE @x decimal(10,2) = 1.10; SELECT @x`` is 1.10 on SQL Server; with no catalogue
-  the translator wrote ``1.1D`` on Oracle and ``CAST(1.1 AS DOUBLE PRECISION)`` on PostgreSQL, and 12345678901234567.89
-  became 1.2345678901234568e+16. The named differences (``NOCAT_DIFFERENCES``) are of the column, not of the value:
-  the catalogue types the column. The time family is compared against a column of a VALUES table (the fixture has
-  no time column); a uniqueidentifier has no arithmetic (SQL Server Msg 8117).
-* ``zone_value_typed`` (item K2, both targets): ``x AT TIME ZONE 'zone'`` has the type datetimeoffset(n) of SQL
-  Server (``tsql_expr._zone_type``; measured with ``sys.dm_exec_describe_first_result_set``: datetime gives
+* ``no_catalogue_variable_forms`` (both targets): with no catalogue (``schema`` None, W19 "all tables") the value of a
+  variable keeps its declared type (``tsql_typing._take_type``: the branch of ``p7_types`` with no catalogue annotates
+  a copy and takes its types, as ``type_tree`` does, so the ``tsql_type`` mark of a V01 value survives). For each
+  declared type family the translation of the value with no catalogue equals its translation with the fixture
+  catalogue (names compared in upper case) in the select list, in WHERE against a column and inside arithmetic.
+  Measured: ``DECLARE @x decimal(10,2) = 1.10; SELECT @x`` is 1.10 on SQL Server; with no catalogue the translator
+  wrote ``1.1D`` on Oracle and ``CAST(1.1 AS DOUBLE PRECISION)`` on PostgreSQL, and 12345678901234567.89 became
+  1.2345678901234568e+16. The named differences (``NOCAT_DIFFERENCES``) are of the column, not of the value: the
+  catalogue types the column. The time family is compared against a column of a VALUES table (the fixture has no time
+  column); a uniqueidentifier has no arithmetic (SQL Server Msg 8117).
+* ``zone_value_typed`` (both targets): ``x AT TIME ZONE 'zone'`` has the type datetimeoffset(n) of SQL Server
+  (``tsql_types._zone_type``; measured with ``sys.dm_exec_describe_first_result_set``: datetime gives
   datetimeoffset(3), smalldatetime and datetime2(0) datetimeoffset(0), datetime2(6) datetimeoffset(6), datetime2
   datetimeoffset(7), datetimeoffset(2) datetimeoffset(2); a date, a time and a text raise Msg 8116 and keep no type),
-  so the edge pass plans the edges above it with the datetimeoffset rules. The comparisons
-  (cases a1, a2, a3, a4, a8, a12, a13, a14: ``<``, ``>``, ``>=``, ``=``, BETWEEN and IN against a
-  datetimeoffset value, SYSDATETIMEOFFSET() or another AT TIME ZONE value) translate on both targets
-  (measured: each passes on SQL Server 2022, Oracle and PostgreSQL); they were refused before (R25, the type of the value
-  is not known). A comparison with a datetime2 value stays refused (R25), and the other functions
-  of unknown type stay refused (the owner is not wider than AT TIME ZONE).
-* ``order_output_names`` (item K3, both targets): in the saved select items of rule E an item has an output name
-  only when it is a column reference or has an alias (also the string form ``'v' = expr``, whose source is its
-  expression); a literal, a variable, an expression and a function call have none (``tsql_query._order_items``).
-  Measured on SQL Server 2022: ``SELECT 'status', status FROM orders ORDER BY status, 1``, ``DECLARE @order_id int
-  = 7; SELECT TOP 3 @order_id, order_id .. ORDER BY order_id, 1`` and ``CAST(order_id AS varchar(10)), order_id ..
-  ORDER BY order_id, 1`` return rows (they were refused with Msg 169 before); ``'order_id', order_id .. ORDER BY
-  order_id, 2``, ``@v, order_id AS v .. ORDER BY v, order_id`` and ``'v' = order_id .. ORDER BY v, order_id`` are
-  Msg 169 (they were translated before).
+  so the edge pass plans the edges above it with the datetimeoffset rules. The comparisons (cases a1, a2, a3, a4, a8,
+  a12, a13, a14: ``<``, ``>``, ``>=``, ``=``, BETWEEN and IN against a datetimeoffset value, SYSDATETIMEOFFSET() or
+  another AT TIME ZONE value) translate on both targets (measured: each passes on SQL Server 2022, Oracle and
+  PostgreSQL); they were refused before (R25, the type of the value is not known). A comparison with a datetime2 value
+  stays refused (R25), and the other functions of unknown type stay refused (the owner is not wider than AT TIME
+  ZONE).
+* ``order_output_names`` (both targets): in the saved select items of the ORDER BY check (``r1.order_twice_refused``)
+  an item has an output name only when it is a column reference or has an alias (also the string form ``'v' = expr``,
+  whose source is its expression); a literal, a variable, an expression and a function call have none
+  (``tsql_windows._order_items``). Measured on SQL Server 2022: ``SELECT 'status', status FROM orders ORDER BY status,
+  1``, ``DECLARE @order_id int = 7; SELECT TOP 3 @order_id, order_id .. ORDER BY order_id, 1`` and ``CAST(order_id AS
+  varchar(10)), order_id .. ORDER BY order_id, 1`` return rows (they were refused with Msg 169 before); ``'order_id',
+  order_id .. ORDER BY order_id, 2``, ``@v, order_id AS v .. ORDER BY v, order_id`` and ``'v' = order_id .. ORDER BY
+  v, order_id`` are Msg 169 (they were translated before).
 """
 
 NOCAT_FAMILIES = (
@@ -103,7 +103,7 @@ def no_catalogue_variable_forms(env):
                               target, text, family, place),
                           nocat == cat, "no catalogue: %s; catalogue: %s" % (nocat[:300], cat[:300]))
             count += 1
-    env.check("the family table covers every declared type family of item K1",
+    env.check("the family table covers every declared type family",
               {f for f, *_ in NOCAT_FAMILIES} >= {
                   "decimal", "numeric", "money", "smallmoney", "float", "real", "tinyint", "smallint", "int", "bigint",
                   "bit", "char", "varchar", "nvarchar", "date", "time", "datetime", "datetime2", "smalldatetime",
@@ -146,12 +146,12 @@ ZONE_REFUSED = (
 
 def zone_value_typed(env):
     from tsql_translator import tsql_base
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     from sqlglot import exp
     for source, expected in ZONE_TYPES:
         node = exp.AtTimeZone(this=exp.Cast(this=exp.Literal.string("2024-01-01"), to=tsql_base.build_type(source)),
                               zone=exp.Literal.string("UTC"))
-        found = tsql_expr.sql_type(node)
+        found = tsql_types.sql_type(node)
         found = found.sql(dialect="tsql").lower() if found is not None else None
         env.check("x AT TIME ZONE 'UTC' of a %s value has the type %s (SQL Server 2022 measured)" % (source, expected),
                   found == expected, found)

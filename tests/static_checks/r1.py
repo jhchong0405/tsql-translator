@@ -1,37 +1,40 @@
-"""Static checks of group r1 (no engine, no database).
+"""Static checks of a set operation as one value, of nested parentheses, of a money subquery, and of an ORDER BY that
+names a column twice (no engine, no database).
 
-* ``set_value_refused`` (decision A, both targets): a scalar subquery whose body is a set operation (UNION, UNION
-  ALL, EXCEPT, INTERSECT, nested or in parentheses) is R25 wherever it is used as one value
-  (``tsql_query.value_queries``; measured: ``(SELECT NULL WHERE 1 = 0 UNION ALL SELECT 7) / 2`` is 3, both targets
-  gave 3.5; ``DECLARE @t tinyint = (SELECT YEAR(order_date) FROM orders WHERE order_id = 1001 UNION ALL SELECT NULL
-  WHERE 1 = 0)`` is Msg 220, both targets gave 2024). The query of IN, EXISTS, ANY, SOME and ALL, a derived table, a
-  CTE, a set operation and the rows of INSERT keep their rules.
-* ``paren_value_unwrapped`` (decision B, both targets): ``((SELECT v))`` and ``(((SELECT v)))`` translate as
-  ``(SELECT v)``, the same SQL or the same refusal, in each form of the case set h1 (``value_queries``;
-  measured: each form gives the value of its one-SELECT body on SQL Server; ``DECLARE @b bit = 1; SELECT CASE WHEN
-  ((SELECT @b)) = 1 THEN 'y' ELSE 'n' END`` is y, PostgreSQL raised "operator does not exist: integer = boolean").
-* ``money_subquery_rounds`` (decision C, both targets): a money literal ($2.5) is money in the number family of a V01
-  value (``tsql._v01_number_family``), so an integer variable rounds it, also as the value of a scalar subquery and
-  of a last-row SELECT assignment (measured: ``DECLARE @v int = (SELECT $2.5)`` is 3, ``-$2.5`` -3, ``$3.5`` 4,
-  ``$2.4`` 2, ``(SELECT $5 / 2)`` 3, ``SELECT @v = $2.5 FROM orders ..`` 3, into tinyint, smallint and bigint 3; both
-  targets truncated, Oracle gave 2.5 for ``$5 / 2``). A money value times a decimal is decimal (``(SELECT $2.5 *
-  1.0)`` is 2): it truncates.
-* ``star_dto_refused`` (decision D, both targets): a column behind the ``*`` of a derived table or a CTE that can be
-  the shown text of a datetimeoffset is read as that text (``tsql_dates._star_text``, ``_column_sources``): DATEPART,
+* ``set_value_refused`` (both targets): a scalar subquery whose body is a set operation (UNION, UNION ALL, EXCEPT,
+  INTERSECT, nested or in parentheses) is R25 wherever it is used as one value (``tsql_windows.value_queries``;
+  measured: ``(SELECT NULL WHERE 1 = 0 UNION ALL SELECT 7) / 2`` is 3, both targets gave 3.5; ``DECLARE @t tinyint =
+  (SELECT YEAR(order_date) FROM orders WHERE order_id = 1001 UNION ALL SELECT NULL WHERE 1 = 0)`` is Msg 220, both
+  targets gave 2024). The query of IN, EXISTS, ANY, SOME and ALL, a derived table, a CTE, a set operation and the rows
+  of INSERT keep their rules.
+* ``paren_value_unwrapped`` (both targets): ``((SELECT v))`` and ``(((SELECT v)))`` translate as ``(SELECT v)``, the
+  same SQL or the same refusal, in each form of the case set h1 (``value_queries``; measured: each form gives the
+  value of its one-SELECT body on SQL Server; ``DECLARE @b bit = 1; SELECT CASE WHEN ((SELECT @b)) = 1 THEN 'y' ELSE
+  'n' END`` is y, PostgreSQL raised "operator does not exist: integer = boolean").
+* ``money_subquery_rounds`` (both targets): a money literal ($2.5) is money in the number family of a V01 value
+  (``tsql_variable_values._v01_number_family``), so an integer variable rounds it, also as the value of a scalar
+  subquery and of a last-row SELECT assignment (measured: ``DECLARE @v int = (SELECT $2.5)`` is 3, ``-$2.5`` -3,
+  ``$3.5`` 4, ``$2.4`` 2, ``(SELECT $5 / 2)`` 3, ``SELECT @v = $2.5 FROM orders ..`` 3, into tinyint, smallint and
+  bigint 3; both targets truncated, Oracle gave 2.5 for ``$5 / 2``). A money value times a decimal is decimal
+  (``(SELECT $2.5 * 1.0)`` is 2): it truncates.
+* ``star_dto_refused`` (both targets): a column behind the ``*`` of a derived table or a CTE that can be the shown
+  text of a datetimeoffset is read as that text (``tsql_date_offsets._star_text``, ``_column_sources``): DATEPART,
   CONVERT, DATEDIFF, a comparison, IN, MAX, ORDER BY, GROUP BY, DISTINCT and a window ORDER BY are R25 or R42, as
   without the ``*``; the output, IS NOT NULL, COUNT and the other columns stay (measured: DATEPART(hour, x) is 1,
   Oracle raised ORA-01843; ORDER BY x gave rows 2, 1 for 1, 2 on both targets). A datetimeoffset of a VALUES table
   behind an intermediate column or a ``*`` of the result is R42 (``d22_output``; measured: SELECT x FROM (SELECT x
   FROM (VALUES (..)) AS a(x, k)) AS t is 2024-01-01 01:00:00 +08:00, Oracle showed 2024-01-01 01:00:00).
-* ``order_twice_refused`` (decision E, both targets): the ORDER BY of a query that names one column twice is R25
-  with Msg 169 (``tsql_query.order_duplicates``; measured: a name, a position, an alias, a qualified name, a name in
-  another case, one expression or function twice, also in a derived table, a CTE, a subquery, a set operation and
-  with OFFSET; both targets returned rows). Two aliases or positions of one column, an expression and its column,
-  ``order_id + 1, 1 + order_id``, two subqueries, two tables of one column and the ORDER BY of a window or WITHIN
-  GROUP pass there and translate. Two positions over a ``*`` that the binding resolver cannot list translate (the
-  corpus statement schemas/A13 ``SELECT [Products].* FROM [Products] ORDER BY 1, 2``); a position and a name there
-  are refused (fail closed).
+* ``order_twice_refused`` (both targets): the ORDER BY of a query that names one column twice is R25 with Msg 169
+  (``tsql_windows.order_duplicates``; measured: a name, a position, an alias, a qualified name, a name in another
+  case, one expression or function twice, also in a derived table, a CTE, a subquery, a set operation and with OFFSET;
+  both targets returned rows). Two aliases or positions of one column, an expression and its column, ``order_id + 1, 1
+  + order_id``, two subqueries, two tables of one column and the ORDER BY of a window or WITHIN GROUP pass there and
+  translate. Two positions over a ``*`` that the binding resolver cannot list translate (the corpus statement
+  schemas/A13 ``SELECT [Products].* FROM [Products] ORDER BY 1, 2``); a position and a name there are refused (fail
+  closed).
 """
+
+from .helpers import refused
 
 BODIES = (
     "(SELECT {v} UNION ALL SELECT NULL WHERE 1 = 0)",
@@ -165,25 +168,24 @@ PA_FORMS = (
      "'x'"),
 )
 
-def _refused_set(result):
-    return not result.ok and result.refusal.id == "R25" and "whose body is a set operation" in result.refusal.message
+SET_BODY = "whose body is a set operation"
 
 
 def set_value_refused(env):
-    from tsql_translator import tsql_query
+    from tsql_translator import tsql_windows
     for mode, form, value in VALUE_FORMS:
         for body in BODIES:
             text = form.format(q=body.format(v=value))
             for target in env.targets:
                 result = env.translate(text, target, mode=mode)
                 env.check("%s: %s is R25 (a set operation as the body of a scalar subquery)" % (target, text),
-                          _refused_set(result), result.refusal if not result.ok else result.sql[:200])
+                          refused(result, SET_BODY), result.refusal if not result.ok else result.sql[:200])
     for mode, text in KEPT:
         for target in env.targets:
             result = env.translate(text, target, mode=mode)
             env.check("%s: %s keeps its rules (not a scalar subquery)" % (target, text),
-                      result.ok and not _refused_set(result), result.refusal)
-    env.check("the refusal text names no conversion", "CAST(" not in tsql_query.SET_VALUE_DETAIL.upper())
+                      result.ok, result.refusal)
+    env.check("the refusal text names no conversion", "CAST(" not in tsql_windows.SET_VALUE_DETAIL.upper())
 
 
 def _outcome(result):
@@ -301,7 +303,7 @@ def star_dto_refused(env):
             for target in env.targets:
                 result = env.translate(text, target)
                 env.check("%s: %s is refused (a datetimeoffset text behind *)" % (target, text),
-                          not result.ok and result.refusal.id in ("R25", "R42"),
+                          refused(result) or refused(result, rule="R42"),
                           result.refusal or " ".join((result.sql or "").split())[-300:])
         for read in STAR_KEPT:
             text = _star_text(read, source)
@@ -402,7 +404,7 @@ ORDER_KEPT = (
 
 
 def order_twice_refused(env):
-    from tsql_translator import tsql_query
+    from tsql_translator import tsql_windows
     for text in ORDER_TWICE:
         for target in env.targets:
             result = env.translate(text, target)
@@ -421,9 +423,9 @@ def order_twice_refused(env):
         result = env.translate(text, "oracle", category="schemas", schema=subset)
         env.check("oracle (oracle_subset): %s %s (a * that the binding resolver cannot list: two positions are two "
                   "columns; a position and a name are refused)" % (text, "translates" if kept else "is R25"),
-                  result.ok if kept else (not result.ok and result.refusal.id == "R25"), result.refusal)
-    env.check("the refusal texts name no conversion", "CAST(" not in (tsql_query.ORDER_TWICE_DETAIL
-                                                                      + tsql_query.ORDER_STAR_DETAIL).upper())
+                  result.ok if kept else refused(result), result.refusal)
+    env.check("the refusal texts name no conversion", "CAST(" not in (tsql_windows.ORDER_TWICE_DETAIL
+                                                                      + tsql_windows.ORDER_STAR_DETAIL).upper())
 
 
 CHECKS = [set_value_refused, paren_value_unwrapped, money_subquery_rounds, star_dto_refused, order_twice_refused]

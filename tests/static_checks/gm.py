@@ -1,68 +1,47 @@
-"""Static checks of group GM of (matrix and judge): the read-CAST matrix and its generator
-(shape keys, parameter domains, the LOUD switch, the held-out cells), the judge of the write matrix and the compare
-rules of the engine harness.
+"""Static checks of the read-CAST matrix and its generator (shape keys, parameter domains, the LOUD switch, the
+held-out cells), the judge of the write matrix and the compare rules of the engine harness.
 
-* ``error_classes``: item F1: Msg 248, 292 and 294 are overflows, Msg 293 a conversion error, Msg 292 and 8115 also
-  a truncation, and Msg 8115 meets DatetimeFieldOverflow, ORA-01873 and ORA-01841; two errors that do not mean the
-  same (Msg 245 against ORA-01438) stay without a common class.
-* ``strict_compare``: item F5: the strict compare of the harness compares floats at 17 significant digits, the scale
-  of a decimal (not on an Oracle NUMBER without a scale), the case of a uniqueidentifier text, and a date with a
-  datetime at midnight only on an Oracle DATE; the corpus compare keeps its rules; a PostgreSQL real is read as its
-  binary32 value with extra_float_digits 3 (an environment without psycopg names that check NOT RUN).
+* ``error_classes``: Msg 248, 292 and 294 are overflows, Msg 293 a conversion error, Msg 292 and 8115 also a
+  truncation, and Msg 8115 meets DatetimeFieldOverflow, ORA-01873 and ORA-01841; two errors that do not mean the same
+  (Msg 245 against ORA-01438) stay without a common class.
+* ``strict_compare``: the strict compare of the harness compares floats at 17 significant digits, the scale of a
+  decimal (not on an Oracle NUMBER without a scale), the case of a uniqueidentifier text, and a date with a datetime
+  at midnight only on an Oracle DATE; the corpus compare keeps its rules; a PostgreSQL real is read as its binary32
+  value with extra_float_digits 3 (an environment without psycopg names that check NOT RUN).
 * ``judge_rules``: the judge of the matrices uses the strict compare, and its KNOWN classes have bounds (fixture-date:
   less than one second and no fraction on the target; pg_precision: one microsecond).
-* ``read_cells``: the cast cells have edge values in every shape,
-  the shape key of their shape, the nchar census (C2.counts), every typed-text source in the shapes that need no
-  row, and no LOWER around a uniqueidentifier.
-* ``shape_keys_owner``: the shape key of every (shape, source) and of the implicit operands is the shape that the
-  edge pass gives the operand (``tsql_edges.shape_of``; a money literal in the form of B08). This check fails while
-  ``shape_of`` gives N'..' the shape "expression" (request of GM to GH).
+* ``read_cells``: the cast cells have edge values in every shape, the shape key of their shape, the nchar census, every
+  typed-text source in the shapes that need no row, and no LOWER around a uniqueidentifier.
+* ``shape_keys_owner``: the shape key of every (shape, source) and of the implicit operands is the shape that the edge
+  pass gives the operand (``tsql_edges.shape_of``; a money literal in the form of B08). This check fails while
+  ``shape_of`` gives N'..' the shape "expression".
 * ``implicit_cells``: two-type cells for every context of the edge pass, only the pairs that SQL Server converts
-  implicitly, a type probe of both values and of the edge result, and T-SQL that parses.
+  implicitly, a type query of both values and of the edge result, and T-SQL that parses.
 * ``held_out``: the held-out cells are disjoint from the training cells, ``--allowlist`` never reads them (negative
   control), and ``--held-out-gate`` fails a SILENT held-out cell.
 * ``generator_rules``: negative controls of ``allowlist_entries``: an ERR_CLASS cell stops the run; REFUSED cells
-  never certify; a SILENT member refuses its family for its shape only; a family without a PASS of a shape is
-  refused for it; the LOUD switch; a literal-only failure refuses the literal shape and is a literal defect; a
-  context-shape failure with a passing sibling is a context defect; an unmeasured read entry is refused; the
-  parameter domain of a certified family; implicit cells refuse their context, not the CAST; the tool stops on a
-  measurement of another table.
+  never certify; a SILENT member refuses its family for its shape only; a family without a PASS of a shape is refused
+  for it; the LOUD switch; a literal-only failure refuses the literal shape and is a literal defect; a context-shape
+  failure with a passing sibling is a context defect; an unmeasured read entry is refused; the parameter domain of a
+  certified family; implicit cells refuse their context, not the CAST; the script stops on a measurement of another
+  table and on one that names no table.
+* ``measured_table``: ``--measure`` writes the digest of the table that the measuring translator loaded.
 """
 
 import ast
 import contextlib
-import importlib.util
+import hashlib
 import io
 import json
-import sys
+import re
 import tempfile
 from pathlib import Path
 
-_TOOLS = {}
-
-
-def _tool(env, name):
-    module = _TOOLS.get(name)
-    if module is None:
-        path = env.tool_dir / "tools" / ("%s.py" % name)
-        spec = importlib.util.spec_from_file_location("%s_gm" % name, str(path))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _TOOLS[name] = module
-    return module
-
-
-def _harness(env):
-    path = str(env.tool_dir / "tests")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    import check_tsql_engines
-    import tsql_engine
-    return check_tsql_engines, tsql_engine
+from .helpers import tool
 
 
 def error_classes(env):
-    engines, _ = _harness(env)
+    engines = tool("check_tsql_engines")
     pairs = [("Msg 248: The conversion of the varchar value '3000000000' overflowed an int column.", "postgres",
               "NumericValueOutOfRange: integer out of range"),
              ("Msg 248: The conversion of the varchar value overflowed an int column.", "oracle",
@@ -105,7 +84,7 @@ def _result(rows, exact, kinds, scales=None, types=None):
 
 
 def strict_compare(env):
-    _, eng = _harness(env)
+    eng = tool("tsql_engine")
     from decimal import Decimal
     import uuid
     texts = [eng.exact_text(1.5000000000000002), eng.exact_text(Decimal("12.50")), eng.exact_text(Decimal("12.5"), 2),
@@ -169,8 +148,8 @@ def strict_compare(env):
 
 
 def judge_rules(env):
-    _, eng = _harness(env)
-    matrix = _tool(env, "tsql_write_matrix")
+    eng = tool("tsql_engine")
+    matrix = tool("tsql_write_matrix")
     ref = _result([["2024-02-29 13:45:10.123"]], [["2024-02-29 13:45:10.123"]], ["datetime"])
     cases = [("fixture-date, the fraction dropped", ref,
               _result([["2024-02-29 13:45:10"]], [["2024-02-29 13:45:10"]], ["datetime"]), "oracle", True, (),
@@ -198,7 +177,7 @@ def judge_rules(env):
     result = env.function("tools/tsql_write_matrix.py", "_result")
     env.check("the result of a matrix cell keeps the exact values, types and scales of the harness",
               result is not None and all(k in ast.unparse(result) for k in ("'exact'", "'types'", "'scales'")))
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     assign = env.function("tools/tsql_read_cast_matrix.py", "assign_cell")
     env.check("the assignment column of the read matrix compares strictly too",
               assign is not None and "strict=True" in ast.unparse(assign) and reads.LOUD_DEFAULT == "refuse")
@@ -206,7 +185,7 @@ def judge_rules(env):
 
 def read_cells(env):
     from tsql_translator import tsql_convert
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     cells = reads.cells()
     tags = {}
     for c in cells:
@@ -228,7 +207,7 @@ def read_cells(env):
                 if c["source"] != "seq"}
     targets = {tsql_convert.type_family(tsql_convert.type_key(c["type"])) for c in cells}
     census = set(tsql_convert.CENSUS)
-    env.check("C2.counts: every family of the census is a source and a target of the cast cells (nchar included)",
+    env.check("every family of the census is a source and a target of the cast cells (nchar included)",
               census <= families and census <= targets, (sorted(census - families), sorted(census - targets)))
     lowered = [c["id"] for c in cells if "LOWER(" in c["tsql"].upper()]
     uid = [c for c in cells if c["type"] == "uniqueidentifier"]
@@ -244,7 +223,7 @@ def read_cells(env):
     requested = {(c["source"], c["type"]) for c in cells if c["id"].startswith(reads.PREFIX + "req_")}
     want = {("varchar(40)", "datetime2(7)"), ("varchar(40)", "time(0)"), ("datetimeoffset(7)", "smalldatetime"),
             ("datetimeoffset(7)", "datetimeoffset(0)"), ("time(7)", "datetimeoffset(7)"), ("varchar(40)", "date")}
-    env.check("GT request: the AM/PM, datetimeoffset, time to datetimeoffset and offset cells are in the cast set",
+    env.check("the AM/PM, datetimeoffset, time to datetimeoffset and offset cells are in the cast set",
               want <= requested, sorted(want - requested))
     ids = [c["id"] for c in cells]
     env.check("the listed cells keep the cell ids unique", len(ids) == len(set(ids)), len(ids) - len(set(ids)))
@@ -262,7 +241,7 @@ def shape_keys_owner(env):
     import sqlglot
     from tsql_translator import tsql_dialects
     from tsql_translator import tsql_edges
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     seen, wrong = set(), []
     for shape in reads.SHAPES:
         for key in reads._shape_sources(shape):
@@ -285,15 +264,15 @@ def shape_keys_owner(env):
         if found != c["shape_key"]:
             wrong.append(("implicit:" + name, key, operand[:40], found))
     env.check("shape keys: the shape key of every (shape, source) of the cast cells and of the implicit operands is "
-              "tsql_edges.shape_of of the operand (fails while shape_of gives N'..' the shape expression: request of "
-              "GM to GH)", not wrong, sorted(set((w[0].split(":")[0], w[1], w[3]) for w in wrong))[:8])
+              "tsql_edges.shape_of of the operand (fails while shape_of gives N'..' the shape "
+              "expression)", not wrong, sorted(set((w[0].split(":")[0], w[1], w[3]) for w in wrong))[:8])
 
 
 def implicit_cells(env):
     import sqlglot
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_dialects
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     cells = reads.implicit_cells()
     contexts = {c["context"] for c in cells}
     env.check("implicit: two-type cells for every context of the edge pass (%d cells)" % len(cells),
@@ -309,7 +288,7 @@ def implicit_cells(env):
     probes = [c["id"] for c in two if c["rule"] in ("precedence", "first") and not (
         c["type_probe"] and c["partner_probe"] and c["required_probe"])]
     single = [c["id"] for c in cells if c["partner"] is None and not c["required_type"]]
-    env.check("implicit: a type probe of both values and of the edge result (or the declared result of a function "
+    env.check("implicit: a type query of both values and of the edge result (or the declared result of a function "
               "argument)", not probes and not single, (probes[:3], single[:3]))
     edges = {}
     for c in cells:
@@ -322,7 +301,7 @@ def implicit_cells(env):
     env.check("implicit: the date, datetime and text sources of every context have their edge values (a date has no "
               "arithmetic: Msg 206)", not missing, missing[:4])
     e1 = [c for c in cells if c["template"] == "isnull" and c["source"] == "dtm" and c["partner"] == "date"]
-    env.check("implicit: E1 is a cell (ISNULL of a date column that is NULL with a datetime value)",
+    env.check("implicit: there is a cell of this form (ISNULL of a date column that is NULL with a datetime value)",
               e1 and e1[0]["tsql"].startswith("SELECT ISNULL(e.e_date, e.e_dtm)"), e1[:1] and e1[0]["tsql"])
     sample, broken = {}, []
     for c in cells:
@@ -335,7 +314,7 @@ def implicit_cells(env):
                 sqlglot.parse(text, read=tsql_dialects.TsqlX)
             except Exception as exc:
                 broken.append((c["id"], repr(exc)[:100]))
-    env.check("implicit: the T-SQL and the probes of a cell of each template and form parse (%d cells)" % len(sample),
+    env.check("implicit: the T-SQL and the type queries of a cell of each template parse (%d cells)" % len(sample),
               not broken, broken[:3])
 
 
@@ -368,7 +347,7 @@ def _found(tc, table, source, target, engine, shape, syntax="cast", mode="read")
 
 def generator_rules(env):
     from tsql_translator import tsql_convert as tc
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     any_ = tc.ANY
     text_int = tc.Conversion("varchar", "int", "postgres", any_, "cast", "x07_cast_text_int", evidence=("seed",))
     money_bit = tc.Conversion("money", "bit", "oracle", any_, "cast", "x17_cast_bit", evidence=("seed",))
@@ -428,8 +407,8 @@ def generator_rules(env):
     dto_table, _, _ = _generate(tc, reads, [vc_dto], dto_rows)
     got = [_found(tc, dto_table, "varchar(30)", "datetimeoffset(3)", "postgres", "literal"),
            _found(tc, dto_table, "varchar(40)", "datetimeoffset(3)", "postgres", "column")]
-    env.check("generator: a text family to datetimeoffset is certified for the literal shape only (dto_scope, GT "
-              "request)", got == [tc.RECIPE_DATE, tc.RECIPE_REFUSE], got)
+    env.check("generator: a text family to datetimeoffset is certified for the literal shape only "
+              "(dto_scope)", got == [tc.RECIPE_DATE, tc.RECIPE_REFUSE], got)
     held = _row("rch_s6", "expr", "decimal(7,2)", "varchar(100)", {"postgres": "SILENT"}, kind="held_out")
     with_held, _, _ = _generate(tc, reads, [dec_text], rows + [held])
     trained, _, _ = _generate(tc, reads, [dec_text], rows + [_row("s6", "expr", "decimal(7,2)", "varchar(100)",
@@ -464,7 +443,7 @@ def generator_rules(env):
            _found(tc, table, "float", "float", "oracle", "column"),
            _found(tc, table, "float", "float", "oracle", "expression"), len(details["literal_defects"])]
     env.check("generator: literal-only bad cells refuse the literal shape and are listed as a literal defect; the "
-              "column and expression conversions stay (F2)", got == [tc.RECIPE_REFUSE, "x00_float_cast",
+              "column and expression conversions stay", got == [tc.RECIPE_REFUSE, "x00_float_cast",
                                                                      "x00_float_cast", 1], got)
 
     ntext = tc.Conversion("nvarchar", "int", "oracle", any_, "cast", "x07_cast_text_int", evidence=("seed",))
@@ -476,7 +455,7 @@ def generator_rules(env):
     got = [_found(tc, table, "nvarchar(40)", "int", "oracle", "expression"),
            [(d["cell"], d["context"]) for d in details["context_defects"]]]
     env.check("generator: a failure of a context shape whose isolating sibling passes is a context defect of its "
-              "edge context, not a refusal of the conversion pair (F3)",
+              "edge context, not a refusal of the conversion pair",
               got == ["x07_cast_text_int", [("k1@oracle", "result")]], got)
     rows = [_row("g1", "col", "nvarchar(40)", "int", {"oracle": "PASS"}, source="nvc"),
             _row("g2", "expr", "nvarchar(40)", "int", {"oracle": "REFUSED"}, source="nvc"),
@@ -513,7 +492,7 @@ def generator_rules(env):
            _found(tc, table, "int", "decimal(10,3)", "postgres", "column", "compare"),
            details["implicit_evidence"].get("compare", {}).get("pass"),
            _found(tc, table, "int", "decimal(12,2)", "postgres", "column", "compare")]
-    env.check("generator: an implicit SILENT cell refuses its context for the family of the edge (E1: ISNULL of a "
+    env.check("generator: an implicit SILENT cell refuses its context for the family of the edge (ISNULL of a "
               "date with a datetime), a LOUD one the exact edge, and the CAST and the other contexts stay for the "
               "measured parameter class (decimal(10,3): precision 10-18, scale above 0, which holds decimal(12,2) "
               "in the compare context)",
@@ -525,7 +504,7 @@ def generator_rules(env):
         stopped = False
     except reads.JudgeGap as gap:
         stopped = gap.cells == ["e1@postgres"]
-    env.check("generator: an ERR_CLASS cell stops the run as a judge gap (F1)", stopped)
+    env.check("generator: an ERR_CLASS cell stops the run as a judge gap", stopped)
     with tempfile.TemporaryDirectory(prefix="tsqlt-gm-") as tmp:
         base_path, out_path, measured = Path(tmp) / "base.py", Path(tmp) / "out.py", Path(tmp) / "m.jsonl"
         base_path.write_text(tc.allow_text([text_int], "gm base", None), encoding="utf-8")
@@ -536,10 +515,11 @@ def generator_rules(env):
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return reads.main(["--allowlist", "--measured", str(measured), "--allow-base", str(base_path),
                                    "--allow-out", str(out_path)])
-        codes = [run({"allow_sha256": "0" * 64}, rows[0]), out_path.exists(),
-                 run({}, _row("e2", "col", "varchar(40)", "int", {"postgres": "ERR_CLASS"})), out_path.exists()]
-    env.check("generator: the tool stops on a measurement of another table (exit 2) and on a judge gap (exit 1), "
-              "and writes no table", codes == [2, False, 1, False], codes)
+        codes = [run({"allow_sha256": "0" * 64}, rows[0]), out_path.exists(), run({}, rows[0]), out_path.exists(),
+                 run({"allow_sha256": reads.allow_digest(base_path)},
+                     _row("e2", "col", "varchar(40)", "int", {"postgres": "ERR_CLASS"})), out_path.exists()]
+    env.check("generator: the tool stops on a measurement of another table or of no named table (exit 2) and on a "
+              "judge gap (exit 1), and writes no table", codes == [2, False, 2, False, 1, False], codes)
     writer = env.function("tools/tsql_read_cast_matrix.py", "allowlist")
     calls = {ast.unparse(n.func) for n in ast.walk(writer) if isinstance(n, ast.Call)} if writer else set()
     env.check("generator: the tool writes the table through tsql_convert.allow_text and reads it back with "
@@ -548,8 +528,19 @@ def generator_rules(env):
                                                                                   "allow": ("SILENT",)})
 
 
+def measured_table(env):
+    from tsql_translator import tsql_convert as tc
+    digest = tool("tsql_read_cast_matrix").allow_digest(tc.ALLOW_PATH)
+    measure = env.function("tools/tsql_read_cast_matrix.py", "measure")
+    env.check("measure: the meta of a measurement has the SHA-256 of the table of the imported translator",
+              re.fullmatch("[0-9a-f]{64}", digest) is not None
+              and digest == hashlib.sha256(tc.ALLOW_PATH.read_bytes()).hexdigest()
+              and measure is not None
+              and "'allow_sha256': allow_digest(tsql_convert.ALLOW_PATH)" in ast.unparse(measure), digest)
+
+
 def held_out(env):
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     held = reads.held_out_cells()
     train = {c["id"] for c in reads.cells()} | {c["id"] for c in reads.implicit_cells()}
     groups = {c["group"] for c in held}
@@ -576,4 +567,4 @@ def held_out(env):
 
 
 CHECKS = [error_classes, strict_compare, judge_rules, read_cells, shape_keys_owner, implicit_cells, held_out,
-          generator_rules]
+          generator_rules, measured_table]

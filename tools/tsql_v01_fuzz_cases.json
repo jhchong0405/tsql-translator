@@ -1,5 +1,5 @@
 {
- "format": "finish cases of the V01 fuzzer (tools/tsql_v01_fuzz.py): per part, one script per signature whose worst class was silent, silent_type or loud_invalid_sql in the run that the part names, with the SQL Server 2022 reference (mssql_result) and the expectation of the commit that wrote the part. The parts list says, per part, which seeds and commit made it and how many signatures of each class it holds and leaves out.",
+ "format": "cases of the V01 fuzzer (tools/tsql_v01_fuzz.py): per part, one script per signature whose worst class was silent, silent_type or loud_invalid_sql in the run that the part names, with the SQL Server 2022 reference (mssql_result) and the expectation of the commit that wrote the part (a refusal id, equal rows ({})). The parts list says, per part, which seeds and commit made it and how many signatures of each class it holds and leaves out.",
  "parts": [
   {
    "part": "part 1: seed 6 x 2,400 scripts of the grammar",
@@ -423,11 +423,9 @@
    "tsql": "DECLARE @h0 bigint = (SELECT TOP 1 MAX(qty) OVER (PARTITION BY order_id) / 2 FROM order_lines WHERE order_id = 1007 ORDER BY line_no); DECLARE @v real = (SELECT AVG(unit_price) FROM order_lines WHERE order_id = 1003); SELECT @v / 2.0 AS u, @v AS v FROM orders WHERE order_id = 1001",
    "expect": {
     "oracle": {
-     "skip": "carried: real is double precision on the targets"
+     "refuse": "R25"
     },
-    "postgres": {
-     "skip": "carried: real is double precision on the targets"
-    }
+    "postgres": {}
    },
    "mssql_result": {
     "columns": [
@@ -1272,7 +1270,7 @@
      "refuse": "R25"
     },
     "postgres": {
-     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?'; P7 README)"
+     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?')"
     }
    },
    "mssql_result": {
@@ -7946,11 +7944,9 @@
    "tsql": "DECLARE @h0 bigint = (SELECT AVG(line_amount) FROM order_lines WHERE order_id = 1003); DECLARE @h1 tinyint = (SELECT MONTH(due_date) FROM orders WHERE order_id = 1003); DECLARE @v real = (SELECT AVG(unit_price) * 2 FROM order_lines WHERE order_id = 1003); SELECT @v / 2 AS u, @v AS v FROM orders WHERE order_id = 1001",
    "expect": {
     "oracle": {
-     "skip": "carried: real is double precision on the targets"
+     "refuse": "R25"
     },
-    "postgres": {
-     "skip": "carried: real is double precision on the targets"
-    }
+    "postgres": {}
    },
    "mssql_result": {
     "columns": [
@@ -11249,7 +11245,7 @@
      "refuse": "R25"
     },
     "postgres": {
-     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?'; P7 README)"
+     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?')"
     }
    },
    "mssql_result": {
@@ -12022,7 +12018,7 @@
      "refuse": "R25"
     },
     "postgres": {
-     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?'; P7 README)"
+     "skip": "carried: an nvarchar value into a varchar variable (SQL Server writes '?')"
     }
    },
    "mssql_result": {
@@ -13455,9 +13451,7 @@
    "why": "V01 fuzzer: declare|reads=-|rows=-|src=lit_blank|decl=char(6)|use=cmp_blank (oracle equal, postgres silent_type)",
    "tsql": "DECLARE @v char(6) = ''; SELECT CASE WHEN @v = '' THEN 1 ELSE 0 END AS u, @v AS v FROM orders WHERE order_id = 1001",
    "expect": {
-    "oracle": {
-     "refuse": "R25"
-    },
+    "oracle": {},
     "postgres": {}
    },
    "mssql_result": {
@@ -19886,7 +19880,9 @@
     "oracle": {
      "refuse": "R25"
     },
-    "postgres": {}
+    "postgres": {
+     "refuse": "R25"
+    }
    },
    "mssql_result": {
     "columns": [],
@@ -25597,7 +25593,9 @@
     "oracle": {
      "refuse": "R25"
     },
-    "postgres": {}
+    "postgres": {
+     "refuse": "R25"
+    }
    },
    "mssql_result": {
     "columns": [],

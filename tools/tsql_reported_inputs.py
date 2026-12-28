@@ -1,7 +1,7 @@
 """Inputs that earlier versions of the translator got wrong, as users and test runs reported them, kept as permanent
-finish cases.
+corpus cases.
 
-* ``FIXTURE_INPUTS``: the texts that ran on the probe fixture, as they were reported.
+* ``FIXTURE_INPUTS``: the texts that ran on the test fixture, as they were reported.
 * ``ADAPTED_INPUTS``: the texts that ran on other tables, written on the fixture tables with the same shape
   (fr_orders.id and code -> blank_vals.id and s, 'X' -> 'x'; fr_orders.d -> orders.order_date; res_partner.name ->
   blank_vals.s), and the blocking inputs as complete texts on the fixture.
@@ -17,29 +17,16 @@ Each entry is a tuple ``(name, tsql)`` or ``(name, tsql, expect)``, read by posi
   ``FIXTURE_EXPECT[name]`` (none: equal rows on both targets).
 
 An expectation is per target: {} (equal rows with SQL Server 2022), {"refuse": id}, {"skip": reason}, or a KNOWN
-difference with pinned rows; "options" and "schema" go to the case. The SQL Server 2022 reference of every case is
-recorded by check_tsql_engines.py --record-reference. The fixture is synthetic: no real data.
+difference with pinned rows; "options" and "schema" go to the case. ``tools/tsql_matrix_cases.py --record`` records
+the SQL Server 2022 result of a new case. The fixture is synthetic: no real data.
 """
 
 R25 = {"oracle": {"refuse": "R25"}, "postgres": {"refuse": "R25"}}
-P2_AVG = ("P2: AVG of an integer value is an integer on SQL Server (it truncates); the target keeps the fraction in a "
-          "plain AVG, also into a decimal, money or float variable (the X rules of rule group P2)")
-P2_NEWID = "P2: NEWID() is UUID() on Oracle (ORA-00904); the X rules of rule group P2 write SYS_GUID()"
-SKIP_P2_AVG = {"oracle": {"skip": P2_AVG}, "postgres": {"skip": P2_AVG}}
-P2_MONEY = "P2: SQL Server keeps 4 decimals in money arithmetic (AVG of money); the target keeps all (the X rules of P2)"
-P2_INT_OVERFLOW = "P2: SQL Server raises an overflow for int arithmetic past the int range; Oracle NUMBER does not"
-# the owners named above are merged
 INT_OPERATOR_OVERFLOW = ("decision: an int operator past the int range (qty_on_hand * 10 with 2147483647) raises Msg "
                          "8115 on SQL Server and integer out of range on PostgreSQL, but Oracle NUMBER gives the value: no "
                          "rule guards every int operator on Oracle (the guard copies each operand)")
 CI_TIES = ("undefined: 'Kuala Lumpur' and 'kuala lumpur' tie in the case-insensitive ORDER BY; SQL Server returns tied "
            "rows in any order")
-P2_AGG_OVERFLOW = ("P2: SQL Server sums AVG and SUM of bigint in bigint and raises Msg 8115 past its range; the target "
-                   "sums in NUMBER or numeric (the X rules of P2)")
-P2_LEN = "P2: LEN is LENGTH(CAST(x AS CLOB)) on Oracle, which MAX and AVG cannot read (ORA-00932; the X rules of P2)"
-P3_DATEDIFF = "P3: DATEDIFF on Oracle needs the D rules of rule group P3"
-T02 = "T02 (P4): PostgreSQL compares trailing blanks; the L06 text cell keeps the comparison"
-T04 = "T04 (P4): SQL Server compares text without case and trailing blanks (also in ORDER BY, MAX and CASE)"
 
 FIXTURE_INPUTS = [
     ('d1_sub_sub_where_fixed', 'DECLARE @min int = (SELECT MIN(qty_on_hand) FROM products); DECLARE @total int = (SELECT SUM(qty_on_hand) FROM products WHERE qty_on_hand > @min AND qty_on_hand < 2000); SELECT product_id FROM products WHERE qty_on_hand < @total / 100 ORDER BY product_id'),
@@ -225,7 +212,7 @@ ADAPTED_INPUTS = [
                                              "= '' OR s = @f) ORDER BY id"),
     ("optional_neq", "DECLARE @f varchar(10) = 'x'; SELECT id FROM blank_vals WHERE (@f <> '' AND s = @f) "
                                     "OR @f = '' ORDER BY id"),
-    ("in_blank", "SELECT id FROM blank_vals WHERE s IN ('', 'x') ORDER BY id", {"postgres": {"skip": T02}}),
+    ("in_blank", "SELECT id FROM blank_vals WHERE s IN ('', 'x') ORDER BY id"),
     ("declare_date", "DECLARE @d date = (SELECT MAX(order_date) FROM orders WHERE order_id < 1004); "
                                     "SELECT order_id FROM orders WHERE order_date >= @d ORDER BY order_id"),
     ("set_date", "DECLARE @d date; SET @d = (SELECT MAX(order_date) FROM orders WHERE order_id < 1004); "
@@ -269,8 +256,7 @@ ADAPTED_INPUTS = [
      {t: {"known": "by_design", "known_rows": [["1"], ["2"]]} for t in ("oracle", "postgres")}),
     # friction F2 (blank idioms on a text column), friction-pg-catalogued
     ("friction_f2_trim_blank", "SELECT id FROM blank_vals WHERE LTRIM(RTRIM(s)) = '' ORDER BY id"),
-    ("friction_f2_isnull_blank", "SELECT id FROM blank_vals WHERE ISNULL(s, '') = '' ORDER BY id",
-     {"postgres": {"skip": T02}}),
+    ("friction_f2_isnull_blank", "SELECT id FROM blank_vals WHERE ISNULL(s, '') = '' ORDER BY id"),
     ("friction_f2_trim_blank_customers", "SELECT customer_id FROM customers WHERE LTRIM(RTRIM(name)) = '' "
                                                     "ORDER BY customer_id",
      {"oracle": {"warnings": ["W01"], "known": "empty_vs_null", "known_rows": []}, "postgres": {}}),
@@ -278,8 +264,7 @@ ADAPTED_INPUTS = [
                                                       "ORDER BY customer_id"),
     ("friction_pg_gt_blank", "SELECT id FROM blank_vals WHERE s > '' ORDER BY id"),
     ("friction_pg_eq_blank", "SELECT id FROM blank_vals WHERE s = '' ORDER BY id",
-     {"oracle": {"warnings": ["W01"]}, "postgres": {"skip": "T02 (P4): PostgreSQL compares trailing blanks; the L06 "
-                                                            "text cell keeps the comparison"}}),
+     {"oracle": {"warnings": ["W01"]}}),
     # friction F3 (N'..' in CASE), on the fixture and without a catalogue
     ("friction_f3_nchar_case", "SELECT id, CASE WHEN s IS NULL THEN N'—' WHEN s = N'x' THEN "
                                           "N'Ébène' ELSE s END AS k FROM blank_vals ORDER BY id"),
@@ -444,29 +429,14 @@ FIXTURE_EXPECT = {
     # '' against a decimal (also a number literal out of the int range, which is numeric): SQL Server Msg 8114
     "tr_probe_l06_bigint_lit_blank": R25, "d2_dec_lit_eq": R25, "c_decimal_case": R25,
     "d2_nullif_decimal0": R25,
-    # a date variable from a text value: SQL Server reads the text with its DATEFORMAT (NEW-6)
+    # a date variable from a text value: SQL Server reads the text with its DATEFORMAT
     "n6_date_from_text_query": R25,
-    # an AVG of an integer value into a decimal, money or float variable, a plain AVG, an AVG of money (P2)
-    "x_avg_int_into_decimal": SKIP_P2_AVG, "x_avg_int_plain": SKIP_P2_AVG,
-    "avg_int_into_money_value": SKIP_P2_AVG, "tr_family_float_avg_int": SKIP_P2_AVG,
-    "tr_family_money_avg_money": {t: {"skip": P2_MONEY} for t in ("oracle", "postgres")},
-    "tr_family_smallmoney_avg_money": {t: {"skip": P2_MONEY} for t in ("oracle", "postgres")},
-    # SQL Server raises an int overflow for qty_on_hand * 10 (2147483647 * 10); Oracle NUMBER does not (P2)
+    # SQL Server raises an int overflow for qty_on_hand * 10 (2147483647 * 10); Oracle NUMBER does not
     "d1_sub_sub_where": {"oracle": {"skip": INT_OPERATOR_OVERFLOW}},
-    # SQL Server sums AVG(big_qty) in bigint and raises Msg 8115; the target sums in NUMBER / numeric (P2)
-    "tr_avg_avg_bigint_into_bigint": {t: {"skip": P2_AGG_OVERFLOW} for t in ("oracle", "postgres")},
-    # NEWID() is UUID() on Oracle until P2
-    "d5_newid_once_oracle": {"oracle": {"skip": P2_NEWID}}, "tr_probe_d5_newid_sub_once": {"oracle": {"skip": P2_NEWID}},
-    # PostgreSQL compares trailing blanks and case
-    "c_text_case": {"postgres": {"skip": T02}}, "x_isnull_nchar": {"postgres": {"skip": T02}},
-    "x_not_in_blank": {"postgres": {"skip": T02}}, "x_nullif_blank": {"postgres": {"skip": T02}},
-    "c_status_case": {t: {"skip": T04} for t in ("oracle", "postgres")},
-    "m_select_assign": {t: {"skip": T04} for t in ("oracle", "postgres")},
-    "n1_varchar_paid": {t: {"skip": T04} for t in ("oracle", "postgres")},
-    # design decision: an nvarchar value in a varchar variable keeps its characters here;
-    # SQL Server writes '?' for the characters outside code page 1252 (the README of P7 states it)
-    "q1_nliteral_into_varchar": {t: {"known": "nvarchar_in_varchar", "known_rows": [["\u540e\u89c6\u955c"]]}
-                                     for t in ("oracle", "postgres")},
+    # an nvarchar value in a varchar variable keeps its characters here;
+    # SQL Server writes '?' for the characters outside code page 1252
+    "q1_nliteral_into_varchar": {t: {"refuse": "R25", "known": "nvarchar_in_varchar",
+                                     "known_rows": [["\u540e\u89c6\u955c"]]} for t in ("oracle", "postgres")},
     "q1_nvarchar_into_varchar_eq": {t: {"known": "nvarchar_in_varchar", "known_rows": [["7"]]}
                                         for t in ("oracle", "postgres")},
     "q1_nvarchar_into_varchar_value": {t: {"known": "nvarchar_in_varchar",

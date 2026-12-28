@@ -8,8 +8,8 @@ code and module-level lambdas). A call inside a builder helper (``tsql_owner.HEL
 helper, as the run time does. The kinds:
 
 * "cast": a call of ``exp.Cast``, ``exp.TryCast``, ``exp.JSONCast`` (also a class chosen by an expression,
-  ``(exp.TryCast if safe else exp.Cast)(..)``), ``exp.cast``, ``cast_to`` and ``typed_null``; every ``_template``
-  call and every parse of SQL text (``sqlglot.parse``, ``parse_one``, ``maybe_parse``, ``<parser>.parse``): the
+  ``(exp.TryCast if safe else exp.Cast)(..)``), ``exp.cast``, ``cast_to``, ``to_binary`` and ``typed_null``; every
+  ``_template`` call and every parse of SQL text (``sqlglot.parse``, ``parse_one``, ``maybe_parse``, ``<parser>.parse``): the
   parser builds a CAST also for ``x::int`` and a typed literal, which no text test sees.
 * "type": a call of ``set_type`` (a name or an attribute, any arguments), ``own`` with a type (a third positional
   argument or ``tsql=``), ``typed_null``, ``typed_literal`` with a type (a third positional argument or
@@ -28,15 +28,14 @@ site of its kind (``tsql_owner.owned``), and ``gl.owner_registry`` fails on a ne
 reviewed, or a stale entry, with the difference. ``FINAL_CLASSES`` and ``FINAL_FUNCTIONS`` (``classes``) are the
 node-class whitelist of the final tree for each target: the classes and the function names of the user's nodes
 that may reach the generator as they were parsed (the classes of the corpus statements that a target translates, of
-the GA function catalogue and of the rule modules; not of the typing modules ``TYPING_FILES``). Since finish part
-1i (G10) the function names are strict: a name that the user wrote reaches a target as written only when it is a
+the function catalogue ``ga.FUNCTIONS`` and of the rule modules; not of the typing modules ``TYPING_FILES``). The function names are strict: a name that the user wrote reaches a target as written only when it is a
 T-SQL name (``tsql_dialects.SQLSERVER_FUNCTIONS``, measured on SQL Server) of the corpus statements that the target
-translates, of the GA catalogue or of GA's NATIVE_SAME for that target. The names that the rule modules write
+translates, of that catalogue or of ``ga.NATIVE_SAME`` for that target. The names that the rule modules write
 (their upper-case name constants) are the separate list ``RULE_FUNCTIONS``: the final check reads it only for a
 node of the user's statement that a rule renamed.
 
 usage: python -I -B tests/static_checks/owner_scan.py [--write] [--no-classes]
-   (the probe venv with sqlglot 30.23.0; --write rewrites tsql_owner_sites.py, else the difference is printed;
+   (a Python with sqlglot 30.23.0; --write rewrites tsql_owner_sites.py, else the difference is printed;
    --no-classes keeps the whitelist of the current file)
 """
 
@@ -51,10 +50,12 @@ TOOL_DIR = Path(__file__).resolve().parents[2]
 PACKAGE = "tsql_translator"
 SITES_FILE = "tsql_owner_sites.py"
 SKIP_FILES = frozenset({"tsql_owner.py", SITES_FILE})
-TYPING_FILES = frozenset({"tsql_edges.py", "tsql_binding.py", "tsql_convert.py", "tsql_schema.py"})
+TYPING_FILES = frozenset({"tsql_edges.py", "tsql_changes.py", "tsql_binding.py", "tsql_convert.py", "tsql_schema.py"})
 MODULE_FILE = re.compile(r"^tsql(_[A-Za-z0-9_]+)?\.py$")
 CAST_CLASSES = frozenset({"Cast", "TryCast", "JSONCast"})
 DATE_CLASSES = frozenset({"DateSql", "DateText", "DateStyle"})
+NODE_MODULES = frozenset({"tsql_expr", "tsql_nodes"})
+DATE_NODE_MODULES = frozenset({"tsql_dates", "tsql_date_nodes"})
 KINDS_ORDER = ("cast", "type", "date", "text")
 NAME_CONSTANT = re.compile(r"^[A-Z][A-Z0-9_]{2,}$")
 RULE_ID = re.compile(r"^[A-Z]{1,2}[0-9]{2}(_[A-Z0-9_]*)?$")
@@ -140,6 +141,10 @@ def _typed_argument(call, index, keyword):
     return any(not (isinstance(v, ast.Constant) and v.value is None) for v in values)
 
 
+def _constant_flag(node):
+    return bool(node.value) if isinstance(node, ast.Constant) else None
+
+
 def call_kinds(call, conversions):
     """The builder kinds of one call node (a list: a call can be of two kinds)."""
     func = call.func
@@ -159,7 +164,7 @@ def call_kinds(call, conversions):
     if name in ("set_type", "typed_null"):
         kinds.append("type")
     elif name == "own" and (isinstance(func, ast.Name) or (isinstance(func.value, ast.Name)
-                                                         and func.value.id == "tsql_expr")):
+                                                         and func.value.id in NODE_MODULES)):
         if _typed_argument(call, 2, "tsql"):
             kinds.append("type")
     elif name == "typed_literal" and _typed_argument(call, 2, "tsql_type"):
@@ -180,16 +185,23 @@ def call_kinds(call, conversions):
         if "tsql_type" in keys or (name == "update" and None in keys):
             kinds.append("type")
     if name == "fn" and (isinstance(func, ast.Name) or (isinstance(func.value, ast.Name)
-                                                       and func.value.id == "tsql_expr")) and call.args:
+                                                       and func.value.id in NODE_MODULES)) and call.args:
         for text in _constants(call.args[0]):
             if text is None:
                 kinds.append("fn:*")
             elif text.upper() in conversions:
                 kinds.append("fn:%s" % text.upper())
+    if name == "to_binary":
+        reals = [_constant_flag(v) for v in call.args[2:3] + [k.value for k in call.keywords if k.arg == "real"]]
+        kinds.append("cast")
+        if reals != [True]:
+            kinds.append("fn:TO_BINARY_DOUBLE")
+        if reals not in ([], [False]):
+            kinds.append("fn:TO_BINARY_FLOAT")
     if name in DATE_CLASSES:
         kinds.append("date")
     elif name == "_node" and (isinstance(func, ast.Name) or (isinstance(func.value, ast.Name)
-                                                            and func.value.id == "tsql_dates")):
+                                                            and func.value.id in DATE_NODE_MODULES)):
         kinds.append("date")
         if (len(call.args) >= 2 and not (isinstance(call.args[1], ast.Constant) and call.args[1].value is None)) \
                 or any(k.arg == "dtype" for k in call.keywords):
@@ -283,17 +295,18 @@ def difference(found, frozen):
     return out
 
 
-def _corpus_parses(tool_dir):
-    """[(case, parsed statement)] of the corpus statements: the translator's own pre-pass and parse (P2 and P3, no
-    rule and no translation), else SQLGlot's T-SQL parser for a text that the pre-pass refuses."""
+def corpus_parses(tool_dir=TOOL_DIR):
+    """(case, parsed statement or None, own) of the corpus statements: the translator's own pre-pass and parse (P2 and
+    P3, no rule and no translation; ``own`` is True), else SQLGlot's T-SQL parser for a text that the pre-pass
+    refuses."""
     _on_path(tool_dir)
     import sqlglot
     from sqlglot.errors import ErrorLevel
 
     from tsql_translator import tsql
+    from tsql_translator import tsql_batch
     from tsql_translator import tsql_base
     from tsql_translator import tsql_dialects
-    out = []
     for path in sorted((Path(tool_dir) / "tests" / "tsql_corpus").glob("*.json")):
         if path.name.startswith("schema_"):
             continue
@@ -303,20 +316,21 @@ def _corpus_parses(tool_dir):
             if not isinstance(text, str) or not text.strip():
                 continue
             rc = tsql_base.RuleContext("postgres", case.get("mode") or "read", tsql.Options(), None)
+            own = True
             try:
-                trees = [tree for _, tree in tsql.parse(tsql.prepass(text, rc), rc)]
+                trees = [tree for _, tree in tsql_batch.parse(tsql_batch.prepass(text, rc), rc)]
             except Exception:
-                trees = []
+                trees, own = [], False
                 for batch in re.split(r"(?im)^\s*GO\s*$", text):
                     try:
                         trees.extend(sqlglot.parse(batch, read=tsql_dialects.TsqlX, error_level=ErrorLevel.IGNORE))
                     except Exception:
                         continue
-            out.extend((case, tree) for tree in trees if tree is not None)
-    return out
+            for tree in trees or [None]:
+                yield case, tree, own
 
 
-def _translated(case, target):
+def translated(case, target):
     expect = (case.get("expect") or {}).get(target) or {}
     return not expect.get("refuse")
 
@@ -354,7 +368,7 @@ def _code_classes(tool_dir):
 
 
 def _ga_lists(tool_dir):
-    """ read from ga.py without importing it."""
+    """(the calls of FUNCTIONS, {target: names} of NATIVE_SAME) of ga.py, read without importing it."""
     tree = ast.parse((Path(tool_dir) / "tests" / "static_checks" / "ga.py").read_text(encoding="utf-8"))
     calls, native = [], {}
     for node in tree.body:
@@ -382,10 +396,11 @@ def _user_anonymous(tree):
 def classes(tool_dir=TOOL_DIR):
     """({target: class names}, {target: function names}, {target: rule names}): the node-class whitelist of the final
     tree (see the module text). A class is allowed on a target when a corpus statement that the target translates has
-    it (its T-SQL parse), when the GA function catalogue has it, or when the translator modules name it. A function
-    name that the user wrote is allowed on a target when it is a T-SQL name (``tsql_dialects.SQLSERVER_FUNCTIONS``)
-    of such a corpus statement, of the GA catalogue or of GA's NATIVE_SAME for the target; the names that the
-    translator modules write are the third table (``RULE_FUNCTIONS``), for a user node that a rule renamed."""
+    it (its T-SQL parse), when the function catalogue ``ga.FUNCTIONS`` has it, or when the translator modules name it.
+    A function name that the user wrote is allowed on a target when it is a T-SQL name
+    (``tsql_dialects.SQLSERVER_FUNCTIONS``) of such a corpus statement, of that catalogue or of ``ga.NATIVE_SAME`` for
+    the target; the names that the translator modules write are the third table (``RULE_FUNCTIONS``), for a user node
+    that a rule renamed."""
     import sqlglot
 
     from tsql_translator import tsql_dialects
@@ -401,9 +416,9 @@ def classes(tool_dir=TOOL_DIR):
         for target in targets:
             final_classes[target].update(type(n).__name__ for n in tree.walk())
             final_names[target].update(_user_anonymous(tree))
-    for case, tree in _corpus_parses(tool_dir):
-        for target in targets:
-            if _translated(case, target):
+    for case, tree, _ in corpus_parses(tool_dir):
+        for target in targets if tree is not None else ():
+            if translated(case, target):
                 final_classes[target].update(type(n).__name__ for n in tree.walk())
                 final_names[target].update(_user_anonymous(tree))
     return ({t: frozenset(v) for t, v in final_classes.items()},

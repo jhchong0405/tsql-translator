@@ -1,25 +1,20 @@
-"""Static checks of group i3 (no engine, no database).
+"""Static checks of a number in the place of a date: DATEPART, DATEDIFF, DATENAME and DATEADD of a number, the kinds
+that DATEPART(tzoffset) takes, and ISDATE of a number. No engine, no database.
 """
 
-def _flat(sql):
-    return " ".join((sql or "").split())
+from .helpers import flat, refused, sql_of
 
 
 def _converted(result, needle):
     """The conversion owner took the number: R25 while the table does not certify the key, else the D21 plan of the
     finalizer (``needle``: the ticks of a run-time value, or the datetime of a folded literal)."""
     if not result.ok:
-        return _refused(result, " to datetime")
+        return refused(result, " to datetime")
     return _has(result.sql, needle)
 
 
 def _has(sql, needle):
-    return any(n in _flat(sql) for n in ((needle,) if isinstance(needle, str) else needle))
-
-
-def _refused(result, needle="", rule="R25"):
-    return not result.ok and result.refusal.id == rule and needle in result.refusal.message \
-        and "internal" not in result.refusal.message
+    return any(n in flat(sql) for n in ((needle,) if isinstance(needle, str) else needle))
 
 
 INT_FOLDS = (
@@ -59,7 +54,7 @@ DATE_FORMS = (
 
 
 def number_date_arguments(env):
-    """FLOATARG-08: SQL Server converts a number argument of DATEPART, YEAR, MONTH, DAY, DATEDIFF, DATEDIFF_BIG and
+    """SQL Server converts a number argument of DATEPART, YEAR, MONTH, DAY, DATEDIFF, DATEDIFF_BIG and
     DATENAME to datetime (measured: DATEPART(year, 40000E0) is 2009, DAY(1E0) is 2). An integer literal is the
     datetime of its whole days (Msg 8115 outside the range: R50); another number is the CAST of the edge pass, which
     the conversion owner refuses while the table does not certify its key, else lowers through the D21 plan (no
@@ -69,17 +64,17 @@ def number_date_arguments(env):
         for text, want in INT_FOLDS:
             result = env.translate(text, target)
             env.check("%s: %s reads the datetime %s" % (target, text, want),
-                      result.ok and want in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and want in sql_of(result), result.refusal or result.sql)
         result = env.translate("SELECT DATEPART(year, -53691) AS v", target)
         env.check("%s: DATEPART(year, -53691) is R50 (Msg 8115)" % target,
-                  _refused(result, "Arithmetic overflow", "R50"), result.refusal or result.sql)
+                  refused(result, "Arithmetic overflow", "R50"), result.refusal or result.sql)
         for text, needle in CAST_FORMS:
             result = env.translate(text, target)
             env.check("%s: %s is the conversion of its number to datetime (R25 while not certified)"
                       % (target, text), _converted(result, needle), result.refusal or result.sql)
         for text, msg in ERROR_FORMS:
             result = env.translate(text, target)
-            env.check("%s: %s is R25 (%s)" % (target, text, msg), _refused(result, msg), result.refusal or result.sql)
+            env.check("%s: %s is R25 (%s)" % (target, text, msg), refused(result, msg), result.refusal or result.sql)
         for text in DATE_FORMS:
             result = env.translate(text, target)
             env.check("%s: %s translates" % (target, text), result.ok, result.refusal)
@@ -87,7 +82,7 @@ def number_date_arguments(env):
         env.check("%s: INSERT .. YEAR(40000E0) is the float to datetime conversion" % target,
                   _converted(result, "2009-07-08"), result.refusal or result.sql)
         result = env.translate("INSERT INTO w_edge (id, e_int) VALUES (922, YEAR(40000))", target, mode="write")
-        env.check("%s: INSERT .. YEAR(40000) translates" % target, result.ok and "2009-07-08" in _flat(result.sql),
+        env.check("%s: INSERT .. YEAR(40000) translates" % target, result.ok and "2009-07-08" in sql_of(result),
                   result.refusal or result.sql)
 
 
@@ -118,10 +113,10 @@ def dateadd_number_dates(env):
         for text, needle in DATEADD_FOLDS:
             result = env.translate(text, target)
             env.check("%s: %s folds its date %s" % (target, text, needle),
-                      result.ok and needle in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and needle in sql_of(result), result.refusal or result.sql)
         result = env.translate("SELECT DATEADD(day, 0, -53691) AS v", target)
         env.check("%s: DATEADD(day, 0, -53691) is R50 (Msg 8115)" % target,
-                  _refused(result, "Arithmetic overflow", "R50"), result.refusal or result.sql)
+                  refused(result, "Arithmetic overflow", "R50"), result.refusal or result.sql)
 
 
 TZOFFSET_ERRORS = (
@@ -144,7 +139,7 @@ def tzoffset_kinds(env):
         for text, kind in TZOFFSET_ERRORS:
             result = env.translate(text, target)
             env.check("%s: %s is R25 (Msg 9810)" % (target, text),
-                      _refused(result, "tzoffset) of a %s value (SQL Server Msg 9810" % kind),
+                      refused(result, "tzoffset) of a %s value (SQL Server Msg 9810" % kind),
                       result.refusal or result.sql)
         for text in TZOFFSET_VALUES:
             result = env.translate(text, target)
@@ -166,14 +161,14 @@ def isdate_numbers(env):
         for text in ISDATE_TEXTS:
             result = env.translate(text, target)
             env.check("%s: %s reads the text of the int" % (target, text),
-                      result.ok and want[target] in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and want[target] in sql_of(result), result.refusal or result.sql)
         for text in ISDATE_REFUSED:
             result = env.translate(text, target)
-            env.check("%s: %s is R25" % (target, text), _refused(result, "ISDATE of a"), result.refusal or result.sql)
+            env.check("%s: %s is R25" % (target, text), refused(result, "ISDATE of a"), result.refusal or result.sql)
 
 
 def certified_number_dates(env):
-    """FLOATARG-08: where the conversion table certifies the key (the seed table of ``tsql_convert``), a number
+    """Where the conversion table certifies the key (the seed table of ``tsql_convert``), a number
     argument goes through the D21 plan of the target finalizer: a float literal folds through the facts model, a
     float column takes the whole ticks of its exact binary value (25920000 ticks a day)."""
     from tsql_translator import tsql_convert
@@ -182,7 +177,7 @@ def certified_number_dates(env):
         for target in env.targets:
             result = env.translate("SELECT DATEPART(year, 40000E0) AS v", target)
             env.check("%s: certified: DATEPART(year, 40000E0) reads 2009-07-08" % target,
-                      result.ok and "2009-07-08" in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and "2009-07-08" in sql_of(result), result.refusal or result.sql)
             for text, needle in CAST_FORMS + DATEADD_CASTS:
                 result = env.translate(text, target)
                 env.check("%s: certified: %s takes the D21 plan (%s)" % (target, text, needle),

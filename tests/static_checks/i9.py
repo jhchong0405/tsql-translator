@@ -1,21 +1,11 @@
-"""Static checks of group i9 (no engine, no database).
+"""Static checks of the offset of LAG, of the judge that keeps the statement and its check query apart, of ROUND far
+left of the point, of the scale of decimal + and -, and of an ORDER BY constant whose fold raises. No engine, no
+database.
 """
-import importlib
-import sys
 from decimal import Decimal
 from fractions import Fraction
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _module(env, folder, name):
-    path = str(env.tool_dir / folder)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module(name)
-
+from .helpers import sql_of, tool
 
 LAG_TRANSLATED = (
     ("SELECT LAG(1, 0.99999999999999999E0, 7) OVER (ORDER BY (SELECT NULL)) AS v", "LAG(1, 1, 7)"),
@@ -40,20 +30,20 @@ def lag_offset_source(env):
     Msg 8115, -0.99999999999999999E0 is -1 and raises Msg 8730, $2.5 rounds to 3, 1.5 truncates to 1)."""
     for text, needle in LAG_TRANSLATED:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s has %s" % (text[:64], needle), result.ok and needle in sql,
                   result.refusal.message[:200] if not result.ok else sql[:300])
     result = env.translate(LAG_TRANSLATED[0][0], "oracle")
     env.check("oracle: LAG(1, 0.99999999999999999E0, 7) translates (the bigint conversion of the float literal "
               "folds to the integer 1 of the plan)",
-              result.ok and "LAG(1, CAST(1 AS NUMBER(19)), 7)" in _flat(result.sql),
-              result.refusal.message[:200] if not result.ok else _flat(result.sql)[:300])
+              result.ok and "LAG(1, CAST(1 AS NUMBER(19)), 7)" in sql_of(result),
+              result.refusal.message[:200] if not result.ok else sql_of(result)[:300])
     for text, needle in LAG_REFUSED:
         for target in env.targets:
             result = env.translate(text, target, mode="write" if text.startswith("INSERT") else "read")
             env.check("%s: %s is refused (%s)" % (target, text[:70], needle),
                       not result.ok and needle in result.refusal.message,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[:200])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[:200])
 
 
 OVERFLOW_MSSQL = "Msg 8115: Arithmetic overflow error converting expression to data type bigint."
@@ -72,11 +62,11 @@ STAGE_CASES = (
 
 
 def judge_stages(env):
-    """Two errors pass only in one stage. The write-matrix judge (also of the write set of required cells
-    and of the sibling helper sib.py, which call it) and the corpus judge: SQL Server raised Msg 8115 in the INSERT
-    of LAG(1, 9223372036854775807E0, 7), PostgreSQL stored 7 and its check query raised an overflow (PASS before)."""
-    matrix = _module(env, "tools", "tsql_write_matrix")
-    engines = _module(env, "tests/engines", "check_tsql_engines")
+    """Two errors pass only in one stage. The write-matrix judge (also of the write set of required cells) and the
+    corpus judge: SQL Server raised Msg 8115 in the INSERT of LAG(1, 9223372036854775807E0, 7), PostgreSQL stored 7
+    and its check query raised an overflow (PASS before)."""
+    matrix = tool("tsql_write_matrix")
+    engines = tool("check_tsql_engines")
     got = []
     for name, ref_error, got_error, target, want in STAGE_CASES:
         status, _ = matrix.judge({"ok": False, "error": ref_error}, {"ok": False, "error": got_error}, None, None,
@@ -125,26 +115,26 @@ def far_round_oracle(env):
     -126) 0, ROUND(1.7E308, -308, 1) 1E308, ROUND(5E307, -308, 1) 0; ROUND(1.7E308, -308) raises Msg 8115): no NUMBER
     literal past 1E126 (ORA-01426 for every x), a float literal folds, a column gets BINARY_DOUBLE bounds. The bound
     of a scale from -1 to -108 stays the NUMBER literal; PostgreSQL CASTs the NUMERIC result to DOUBLE PRECISION."""
-    expr = _module(env, "", "tsql_translator.tsql_expr")
+    from tsql_translator import tsql_math
     for text, needle in FAR_ROUND:
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s has %s" % (text[:50], needle[:60]), result.ok and needle in sql and not any(
             len(word) > 120 and word.isdigit() for word in sql.replace("(", " ").replace(")", " ").split()),
             result.refusal.message[:200] if not result.ok else sql[:400])
     result = env.translate("SELECT ROUND(1E200, -2) AS v", "oracle")
     env.check("oracle: ROUND(1E200, -2) keeps the NUMBER bound", result.ok and ">= 3602879701896396800 THEN 1E200D"
-              in _flat(result.sql), _flat(result.sql)[:300] if result.ok else result.refusal.message[:200])
+              in sql_of(result), sql_of(result)[:300] if result.ok else result.refusal.message[:200])
     for text in ("SELECT ROUND(1.7E308, -308) AS v", "SELECT ROUND(5E307, -308, 1) AS v", "SELECT ROUND(1E0, -1) AS v",
                  "SELECT ROUND(1E300, -291) AS v"):
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s is CAST AS DOUBLE PRECISION" % text,
                   result.ok and sql.rstrip().endswith("AS DOUBLE PRECISION) AS v"), sql[-200:])
     env.check("_double_at_least: the least binary64 at or above 10^300 / 2, 10^120 * 2^55 and none past the range",
-              expr._double_at_least(Fraction(10) ** 300 / 2) == "5E+299D"
-              and float(expr._double_at_least(Fraction(10) ** 120 * 2 ** 55)[:-1]) >= 10 ** 120 * 2 ** 55
-              and expr._double_at_least(Fraction(10) ** 309) is None, "")
+              tsql_math._double_at_least(Fraction(10) ** 300 / 2) == "5E+299D"
+              and float(tsql_math._double_at_least(Fraction(10) ** 120 * 2 ** 55)[:-1]) >= 10 ** 120 * 2 ** 55
+              and tsql_math._double_at_least(Fraction(10) ** 309) is None, "")
 
 
 DECIMAL_TYPES = (
@@ -176,12 +166,13 @@ def decimal_steps(env):
     gave 0 on both targets); the DEFAULT fold types each step and rounds there (1.000000000000000000000000000000000005
     * 1.0 is 1.00000000000000000000000000000000001; SQRT(1.0 - 1.000000000000000000000000000000000004 * 1.0) * 1E0 is
     0; -(-2147483648) is the numeric 2147483648)."""
-    expr = _module(env, "", "tsql_translator.tsql_expr")
-    wrong = [(args, expr.decimal_result(*args), want) for args, want in DECIMAL_TYPES
-             if expr.decimal_result(*args) != want]
+    from tsql_translator import tsql_assign
+    from tsql_translator import tsql_types
+    wrong = [(args, tsql_types.decimal_result(*args), want) for args, want in DECIMAL_TYPES
+             if tsql_types.decimal_result(*args) != want]
     env.check("decimal_result: the measured SQL Server precision and scale of 15 pairs", not wrong, wrong)
     import sqlglot
-    product = expr._fold_exact(sqlglot.parse_one("1.000000000000000000000000000000000005 * 1.0", read="tsql"))
+    product = tsql_assign._fold_exact(sqlglot.parse_one("1.000000000000000000000000000000000005 * 1.0", read="tsql"))
     env.check("_fold_exact: a product of scale 38 rounds half away from zero to the scale 35 of its type",
               product == (Decimal("1.00000000000000000000000000000000001"), "decimal"), product)
     for column, needle in DEFAULTS:
@@ -193,11 +184,11 @@ def decimal_steps(env):
         else:
             env.check("oracle: %s is refused (%s)" % (column[:80], needle),
                       not result.ok and needle in result.refusal.message,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[:200])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[:200])
     for target in env.targets:
         result = env.translate("SELECT %s - %s AS v" % (A37, B37), target)
         env.check("%s: decimal(38,37) - decimal(38,37) keeps 37 places (no ROUND)" % target,
-                  result.ok and "ROUND" not in result.sql.upper(), _flat(result.sql)[:200] if result.ok else "")
+                  result.ok and "ROUND" not in result.sql.upper(), sql_of(result)[:200] if result.ok else "")
 
 
 WINDOW_KEPT = (
@@ -243,7 +234,7 @@ def failed_fold_keys(env):
     for text in WINDOW_KEPT:
         for target, needle in (("oracle", "ORDER BY NULL"), ("postgres", "ORDER BY (SELECT NULL)")):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s takes %s" % (target, text[:72], needle), result.ok and needle in sql.replace(
                 "( SELECT NULL )", "(SELECT NULL)"), result.refusal.message[:200] if not result.ok else sql[:300])
     for text, needle in KEY_REFUSED:
@@ -251,16 +242,16 @@ def failed_fold_keys(env):
             result = env.translate(text, target)
             env.check("%s: %s is refused (%s)" % (target, text[:72], needle),
                       not result.ok and needle in result.refusal.message,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[:200])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[:200])
     for target in env.targets:
         result = env.translate("SELECT customer_id, ROW_NUMBER() OVER (PARTITION BY 1 / 0 ORDER BY customer_id) AS n "
                                "FROM customers", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: PARTITION BY 1 / 0 becomes PARTITION BY NULL" % target,
                   result.ok and "PARTITION BY NULL" in sql and "/ 0" not in sql,
                   result.refusal.message[:200] if not result.ok else sql[:300])
         result = env.translate("SELECT ROW_NUMBER() OVER (ORDER BY 1 / 0 * customer_id) AS n FROM customers", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a key with a column keeps its division (SQL Server raises Msg 8134 for each row)" % target,
                   result.ok and "/ 0" in sql, result.refusal.message[:200] if not result.ok else sql[:300])
 

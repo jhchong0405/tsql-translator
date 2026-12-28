@@ -7,34 +7,34 @@ LAG and LEAD default, the compare of NULLIF, an arithmetic operand, LIKE, a set-
 Each edge has one owner, the conversion table (``tsql_convert.lookup`` with the edge context,
 ``tsql_convert.EDGE_CONTEXTS``, and the source shape, ``shape_of``; ``edge_table`` adds the entries of the edge
 contexts, ``EDGE_ENTRIES``, to the generated table). The assignment edges of INSERT, UPDATE and MERGE stay with
-the conversion point (``tsql_expr.assign_conversion``). ``TRANSPARENT`` holds the operator classes whose implicit
+the conversion point (``tsql_assign.assign_conversion``). ``TRANSPARENT`` holds the operator classes whose implicit
 conversions belong to their own rule: a function argument (the S, D and X rules of that function), a cast (the
 conversion owner), a predicate or a connector of conditions (no value edge).
 
 ``elaborate(root, rc)`` runs once in ``tsql._pipeline`` on the T-SQL tree, after ``n08_expand_star`` and before
-``assign_conversion`` (before any rule of P8). It visits the nodes deepest first; for the node classes of
-``SIGNATURES`` it reads ``sql_type`` of each child and the type that the parent needs (the ``Slot`` of the class
-names the child slot and the context), records each edge in the ledger of the statement (``Ledger``, in
-``rc.data[LEDGER_KEY]``) and decides it (``plan``):
+``assign_conversion`` (before any rule of P8). It visits the nodes deepest first; the handler of a node class
+(``HANDLERS``) reads ``sql_type`` of each child and the type that the parent needs, records each edge (its child slot
+and its context) in the ledger of the statement (``Ledger``, in ``rc.data[LEDGER_KEY]``) and decides it (``plan``):
 
 * "identity": SQL Server and the target give the same value without a conversion: the same type, a numeric
   comparison, a comparison of two date values that are not a D14 pair, a result that keeps its value in the result
-  type (``changes``), a NULL;
+  type (``changes``), a NULL without a type or with a type of the same family;
 * "child": a child recipe, ``CAST(child AS <required type>)`` marked ``tsql_cast_src = "implicit:<context>"``, which
-  the conversion owner lowers (``tsql_expr.lower_cast``) and ``final_cast_check`` covers; a number literal folds
+  the conversion owner lowers (``tsql_casts.lower_cast``) and ``final_cast_check`` covers; a number literal folds
   there with the range check of its recipe;
 * "parent": a parent recipe, an obligation that one named rule must discharge (``Ledger.discharge``): D14 for the
   exact compare of a datetime with a datetime2, time or datetimeoffset value in a comparison or BETWEEN; X14 for a
-  text operand of an arithmetic operator (``tsql_expr.x14_text_operand``). NULLIF whose first value converts, a
+  text operand of an arithmetic operator (``tsql_concat.x14_text_operand``). NULLIF whose first value converts, a
   simple CASE, an IN list or a BETWEEN whose tested value converts in two ways or meets a D14 pair are rewritten
   here (rule E01) to the comparisons that SQL Server makes (NULLIF as ``CASE WHEN a = b THEN NULL ELSE a END``,
   which keeps a and its type), and their new comparisons are decided in turn;
 * "literal": a literal folded by the fold function of its type family: a uniqueidentifier text now
-  (``fold_uuid``), a date or time text by L01 in P8 (``tsql_dates.l01_literal``);
+  (``fold_uuid``), a date or time text by L01 in P8 (``tsql_date_casts.l01_literal``), and a typed NULL of another type
+  family (``_null_apart``), which becomes the NULL of the required type;
 * "refuse": the table does not certify the edge, a copy of a random or sequence
   value, or a quantified comparison of a D14 pair (R25 with the reason).
 
-A node class of the operator scope (``_operator``) that has no signature and is not ``TRANSPARENT`` and whose
+A node class of the operator scope (``_operator``) that has no handler and is not ``TRANSPARENT`` and whose
 typed children are in different type families is refused (fail closed). In a typed statement (``_typed_statement``)
 an edge whose child type is not known is refused, and so is a
 result type that is not known while the known results are in different families; in a statement with an untyped
@@ -46,7 +46,8 @@ IIF, CHOOSE, COALESCE, ISNULL, a set operation) cannot convert raises when the t
 VALUES row refuse it.
 
 ``ledger_check(root, rc)`` runs after ``final_cast_check`` and before the generator: every recorded edge has a
-decision and every parent obligation was discharged, or the statement gets an internal refusal (R25). The ledger is
+decision and every parent obligation was discharged, or the statement gets an internal refusal (R25), and a text that
+the pass left to L01 is no text any more (R25). The ledger is
 keyed on the T-SQL edges (the node number of P7, the slot and the index in it), so a rule that rewrites or replaces
 a node cannot hide an edge from it. No type check of the final target tree is made here: it would need made-node
 exemptions.
@@ -58,67 +59,75 @@ for smalldatetime it raises an error of the conversion class (SQL Server Msg 242
 datetime maximum is 9999-12-31 23:59:59.997, as on SQL Server; a comparison, BETWEEN and IN keep the native
 comparison (SQL Server 2022 raises no error there, measured). A conversion of a non-literal value from or to
 datetimeoffset is refused. The LAG and LEAD default is evaluated on every row when its conversion
-or its expression can raise (``tsql_expr.x13_lag_default``), as SQL Server evaluates it.
+or its expression can raise (``tsql_arguments.x13_lag_default``), as SQL Server evaluates it.
+
+Steps P2 to P15: see ``tsql.py``.
 """
 
 import re
 from collections import ChainMap
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Callable
 
 from sqlglot import exp
 
 from . import tsql_convert
+from . import tsql_facts
 from . import tsql_owner
+from . import tsql_types
+from .tsql_base import (INT_RANGES, L01_DUE, NUMBER_KINDS, T, UNICODE_TYPES, build_type, dtype_text, is_assignment,
+                        is_real, is_star, is_untyped_null, keep_slot, literal_text, set_type, str_literal, text_length,
+                        tsql_name, unparen, unwrap_query)
+from .tsql_binding import wrapped_set
+from .tsql_changes import (DATE_KINDS, GRID_TYPES, LIKE_LENGTH, _decimal_fits, _fraction, _int_fits, _is_null,
+                           _short_scale, changes, union_lossy)
+from .tsql_date_nodes import _node, o_raise
+from .tsql_date_text import CLOCKS, kind_of, type_text
+from .tsql_date_values import d14_sides, dt_exact
+from .tsql_dialects import source_name
+from .tsql_literals import code_page_misfits, fit_text
+from .tsql_names import free_ident
+from .tsql_nodes import (INT_RANK, MONEY_TRY_RANGE, _num_text, bit_literal, case, cast_parts, is_choose, lit, made,
+                         null_constant, num, number_value, own, target_type, typed_null, wrap_in_place)
+from .tsql_numbers import bit_text_flag, float_literal, int_text_value, raise_overflow, raise_text, uuid_text_value
+from .tsql_outputs import _star_columns
+from .tsql_rows import _expand_stars
+from .tsql_setops import (SEQUENCE_DERIVED_DETAIL, _recursive_body, _sequence_in, _sequence_name, _setop_inner,
+                          _union_rows, _wrap_value, check_set_operation)
+from .tsql_types import (TYPE_MEMO, UNION_CAST_KINDS, _branches, _kind_from, _pg_derived_items,
+                         _precedence_type, _same_type, bit_boolean, bit_value, kind, null_pairs, ps_of,
+                         result_text_width, set_operation_types, setop_edges, setop_leaves, sql_type, value_size)
+from .tsql_volatile import volatile_counts
 
 LEDGER_KEY = "edge_ledger"
 CONTEXTS = tsql_convert.EDGE_CONTEXTS
 DECISIONS = ("identity", "child", "parent", "literal", "refuse")
 SHAPES = tsql_convert.SHAPES
-LEDGER_DETAIL = "internal: %s (the edge ledger)"
+LEDGER_DETAIL = "internal: %s (the check of the implicit conversions)"
+L01_LEFT = ("the text %s stands beside a date or time value in a position that the date literal rule does not convert: "
+            "CAST the text to the type of that value")
 EDGE_RULE = "E01"
 COMPARE_CONTEXTS = ("compare", "case_compare", "in_list", "in_query", "between", "nullif")
-RESULT_CONTEXTS = ("result", "first", "edge", "values")
 LAZY_CONTEXTS = ("result", "first", "edge")
-NUMBER_KINDS = ("int", "decimal", "money", "float")
-DATE_KINDS = ("date", "time")
 L01_PARENTS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between, exp.In, exp.Case, exp.If, exp.Coalesce,
                exp.Nullif)
-LIKE_LENGTH = 60
-T = exp.DataType.Type
-GRID_TYPES = (T.DATETIME, T.SMALLDATETIME)
-FINE_TYPES = (T.DATETIME2, T.TIMESTAMPTZ)
-NOT_CERTIFIED = ("the implicit conversion of %s to %s (%s) is not proven on %s (the conversion table has no entry for "
-                 "it in %s mode)")
-REFUSED = "the implicit conversion of %s to %s (%s): %s"
-DTO_DETAIL = ("the implicit conversion of %s to %s (%s): a conversion of a non-literal value from or to "
+REFUSED = "the implicit conversion of %s to %s in %s: %s"
+REFUSED_CAST = "the conversion of %s to %s: %s"
+DTO_DETAIL = ("the implicit conversion of %s to %s in %s: a conversion of a non-literal value from or to "
               "datetimeoffset is not measured (not supported yet; CAST it to one type)")
 COPY_DETAIL = ("%s names %s two times, and it holds a random or sequence value that SQL Server reads once (write the "
                "comparisons yourself)")
-QUANTIFIED_D14 = ("an IN, ANY or ALL subquery compares a datetime value with a datetime2, time or datetimeoffset "
-                  "value (%s): SQL Server converts the datetime exactly, which this translation writes only for a "
-                  "comparison (write it with EXISTS)")
+QUANTIFIED_D14 = ("the %s subquery compares a datetime value with a datetime2, time or datetimeoffset value: SQL "
+                  "Server converts the datetime exactly, which this translation writes only for a comparison (write "
+                  "it with EXISTS)")
 DISTINCT_D14 = ("IS [NOT] DISTINCT FROM compares a datetime value with a datetime2, time or datetimeoffset value: SQL "
                 "Server converts the datetime exactly, which this translation writes for =, <>, <, <=, >, >= and "
                 "BETWEEN only (write it with = and IS NULL)")
 UNKNOWN_RESULT = ("the type that %s converts its values to is not known here, and they are of the families %s: SQL "
                   "Server converts them to the type of highest precedence (CAST the values to one type)")
-UNKNOWN_NODE = ("%s has values of the types %s and its implicit conversions are not known to the translation (the "
-                "edge pass has no signature for it)")
-UNKNOWN_CHILD = ("the type of %s is not known here, and SQL Server converts it by its type in the %s edge of %s "
-                 "(CAST the value to its type)")
-
-
-@dataclass(frozen=True)
-class Slot:
-    """One edge slot of a node class: the child slot (an argument name of the node: "this", "expression",
-    "expressions" ..; or the name of a group of edges, "then", "subject"), the context (``CONTEXTS``) and
-    ``required(parent, rc)``, the list of (index, child, T-SQL type that the child must have) of the slot (the type
-    is an ``exp.DataType``, or None when the owner does not know it)."""
-    slot: str
-    context: str
-    required: Callable
+UNKNOWN_NODE = "%s has values of the types %s, and its implicit conversions have no tested translation"
+UNKNOWN_CHILD = ("the type of %s is not known here, and SQL Server converts it by its type in %s (CAST the value to "
+                 "its type)")
 
 
 @dataclass(eq=False)
@@ -235,11 +244,6 @@ class Ledger:
                 count += 1
         return count
 
-    def owes(self, parent, rule):
-        """True when ``parent`` has an obligation of ``rule`` that no rule discharged."""
-        return any(edge.decision == "parent" and edge.obligation == rule and edge.discharged is None
-                   for edge in self.owed.get((parent_id(parent), rule), ()))
-
     def open_edges(self):
         """The edges with no decision, and the parent obligations that no rule discharged."""
         return [edge for edge in self.edges.values() if edge.pending]
@@ -293,7 +297,7 @@ def _edge_entries():
                         source=source, target_type=target, engine=engine,
                         mode="write" if context == "assign" else tsql_convert.ANY, syntax=context,
                         recipe=tsql_convert.RECIPE_DATE, domain="", validation="the range of %s (range_guard)" % target,
-                        rounding="the D14 cast", bounds=GUARD_BOUNDS, failure="raise", copies=3,
+                        rounding="the exact datetime cast", bounds=GUARD_BOUNDS, failure="raise", copies=3,
                         evidence=("policy:E3:%s:%s->%s" % (context, source, target),)))
     return {row.key: row for row in rows}
 
@@ -313,153 +317,13 @@ def lookup(source, required, context, shape, rc):
     return tsql_convert.lookup(source, required, rc.target, rc.mode, context, table=edge_table(), shape=shape)
 
 
-def _x():
-    from . import tsql_expr
-    return tsql_expr
-
-
-def _is_null(node):
-    return node is None or isinstance(node, exp.Null) or _x().null_constant(node)
-
-
-def _int_fits(value, dtype):
-    x = _x()
-    if value != value.to_integral_value():
-        return False
-    low, high = x.INT_RANGES.get(dtype.this, x.INT_RANGES[T.INT])
-    return low <= value <= high
-
-
-def _decimal_fits(value, dtype):
-    """True when the number literal ``value`` keeps its value in the decimal or money type ``dtype``."""
-    x = _x()
-    ps = x.ps_of(dtype)
-    if ps is None:
-        return False
-    p, s = ps
-    if -value.as_tuple().exponent > s:
-        return False
-    if dtype.this in (T.MONEY, T.SMALLMONEY):
-        low, high = x.MONEY_TRY_RANGE[dtype.this][1:]
-        return low <= value <= high
-    return value.copy_abs() < 10 ** (p - s)
-
-
-def _fraction(dtype):
-    return _x()._fraction_digits(dtype)
-
-
-def _short_scale(value, vtype, union, rc):
-    """True on PostgreSQL for an exact number ``value`` (a literal: its decimals; else its type ``vtype``) that has
-    fewer decimals than the decimal or money type ``union`` of a result, set-operation or VALUES edge: PostgreSQL
-    keeps the scale of each numeric value (``CASE .. THEN 1 ELSE 2.50 END`` shows 1 and 2.50, ``SELECT 1 UNION ALL
-    SELECT 2.5`` shows 1), SQL Server converts every value to the union type (1.00; 1.0)."""
-    x = _x()
-    if not rc.postgres or union is None or x.kind(union) not in ("decimal", "money"):
-        return False
-    target = x.ps_of(union)
-    if target is None or target[1] == 0:
-        return False
-    number = x.number_value(value) if value is not None else None
-    if number is not None:
-        return max(-number.as_tuple().exponent, 0) < target[1]
-    own = x.ps_of(vtype) if vtype is not None and x.kind(vtype) in ("int", "decimal", "money") else None
-    return own is not None and own[1] < target[1]
-
-
-def _text_changes(child, source, required, context):
-    """A text value of ``source`` into the text type ``required``: only the first-type rule (ISNULL, the LAG
-    default) changes it (a shorter length cuts it, a char type pads it, a Unicode value into a non-Unicode type is
-    converted); a result of CASE, COALESCE, IIF has the longest length (X11 pads the char branches)."""
-    x = _x()
-    if context != "first":
-        return False
-    if required.this in (T.CHAR, T.NCHAR) and not x._same_type(source, required):
-        return True
-    if source.this in x.UNICODE_TYPES and required.this not in x.UNICODE_TYPES:
-        return True
-    length, size = x.text_length(required), x.text_length(source)
-    if x.str_literal(child):
-        size = len(x.literal_text(child))
-    if not isinstance(length, int):
-        return False
-    return not isinstance(size, int) or size > length
-
-
-def _date_changes(source, required):
-    """A date value of ``source`` into the date type ``required`` changes: a range (date into datetime or
-    smalldatetime; datetime2 into datetime), the 1/300 s grid (datetime into datetime2: .997 is .9966667), the
-    minute (into smalldatetime), the day (into date) or the fraction digits."""
-    s, r = source.this, required.this
-    if s == r:
-        return r in FINE_TYPES and _fraction(source) > _fraction(required)
-    if r == T.DATE:
-        return True
-    if r == T.SMALLDATETIME:
-        return True
-    if r == T.DATETIME:
-        return s != T.SMALLDATETIME
-    if r in FINE_TYPES:
-        return s in GRID_TYPES or r == T.TIMESTAMPTZ or (s in FINE_TYPES and _fraction(source) > _fraction(required))
-    return True
-
-
-def changes(child, source, required, context, rc):
-    """True when SQL Server's conversion of ``child`` (a value of ``source``) to ``required`` in a result context
-    (``RESULT_CONTEXTS``) changes the value or its form on the target: the rules of ``tsql_expr.union_lossy`` (a
-    decimal scale or integral part that the union type lowers, a decimal or float into money, the datetime grid
-    into datetime2, more fraction digits), a number of a narrower type (an int literal keeps its value when it fits),
-    a decimal into an integer type (truncation), a number into bit, a bit on PostgreSQL (a boolean there), a date
-    range (``_date_changes``), a text of the first-type rule (``_text_changes``) and every conversion between two
-    families. On PostgreSQL also an exact number with fewer decimals than the decimal or money result
-    (``_short_scale``: PostgreSQL shows each numeric value with its own scale, SQL Server converts it, so
-    ``ISNULL(decimal(7,2), 0)`` shows 0.00 there). A decimal, money or float value into an integer type changes
-    also when its value fits: its own type would set the type of the target node (COALESCE of a NUMBER(19) and the
-    BINARY_DOUBLE 1E0D is a BINARY_DOUBLE on Oracle and loses the digits of a bigint)."""
-    x = _x()
-    ks, kr = x.kind(source), x.kind(required)
-    value = x.number_value(child)
-    if ks == "bit" and kr in NUMBER_KINDS:
-        return rc.postgres
-    if kr == "bit":
-        return ks != "bit"
-    if kr == "int" and ks in NUMBER_KINDS:
-        if ks != "int":
-            return True
-        if value is not None:
-            return not _int_fits(value, required)
-        return x.INT_RANK.get(source.this, 3) > x.INT_RANK.get(required.this, 3)
-    if kr in ("decimal", "money") and ks in ("int", "decimal", "money"):
-        if _short_scale(child, source, required, rc):
-            return True
-        if value is not None:
-            return not _decimal_fits(value, required)
-        sp, ss = x.ps_of(source)
-        p, s = x.ps_of(required)
-        return ss > s or sp - ss > p - s
-    if kr in ("decimal", "money") and ks == "float":
-        return True
-    if kr == "float" and ks in NUMBER_KINDS:
-        return False
-    if ks == kr == "text":
-        return _text_changes(child, source, required, context)
-    if ks == kr == "date":
-        return _date_changes(source, required)
-    if ks == kr == "time":
-        return _fraction(source) > _fraction(required)
-    if ks == kr:
-        return False
-    return True
-
-
 def _compare_same(source, required):
     """True for a comparison edge that the target compares as SQL Server does without a conversion: one family,
     two number families (bit with them: X15 owns the bit comparisons), two date values (D14 decides the datetime
     pairs before). A text compared with a bit converts to bit on SQL Server ('NaN' raises Msg 245, '17' is 1): the
     child recipe of the text to bit; a text literal stays with X15 (``plan``), which writes it in
     the form of the bit operand (a bit variable is an integer on PostgreSQL)."""
-    x = _x()
-    ks, kr = x.kind(source), x.kind(required)
+    ks, kr = kind(source), kind(required)
     numbers = NUMBER_KINDS + ("bit",)
     if ks in numbers and kr in numbers:
         return True
@@ -472,52 +336,57 @@ def _compare_same(source, required):
 
 def _dto_mix(source, required):
     return (source.this == T.TIMESTAMPTZ) != (required.this == T.TIMESTAMPTZ) and \
-        _x().kind(source) in DATE_KINDS and _x().kind(required) in DATE_KINDS
+        kind(source) in DATE_KINDS and kind(required) in DATE_KINDS
 
 
 def _what(dtype):
-    return _x()._type_text(dtype)
+    return dtype_text(dtype)
 
 
-TIME_COMPARE = ("SQL Server raises Msg 402 (the data types %s and %s are incompatible in the %s comparison: a time "
-                "value compares only with a time value)")
+WIDTH_DETAIL = ("SQL Server cuts the second value (%s) at the length of the first value, and the length that it gives "
+                "a STUFF or a REPLICATE with these numbers is not measured: CAST the first value to varchar(n) in the "
+                "query")
+TIME_COMPARE = ("SQL Server raises Msg 402 (the data types %s and %s are incompatible in %s: a time value "
+                "compares only with a time value)")
 
 
 def plan(edge, rc):
     """The decision of ``edge``: (decision, entry, reason); see the module text. A D14 pair and the X14 operands are
     decided by their handlers before."""
-    x = _x()
     child, source, required, context = edge.child, edge.source, edge.required, edge.context
-    if _is_null(child):
+    apart = _is_null(child) and context != "like" and _null_apart(source, required, rc)
+    if _is_null(child) and not apart:
         return "identity", None, None
     if source is None or required is None:
-        if source is None and _typed_statement(rc) and not x.made(child) and not child.meta_get("tsql_raw"):
-            return "refuse", None, UNKNOWN_CHILD % (child.sql(dialect="tsql")[:60], context, type(edge.parent).__name__)
+        if source is None and _typed_statement(rc) and not made(child) and not child.meta_get("tsql_raw"):
+            return "refuse", None, UNKNOWN_CHILD % (child.sql(dialect="tsql")[:60], source_name(edge.parent))
         return "identity", None, "unknown"
-    if tsql_convert.type_key(source) == tsql_convert.type_key(required):
+    if tsql_convert.type_key(source) == tsql_convert.type_key(required) \
+            or (rc.oracle and context != "first" and tsql_convert.long_varchar(required)
+                and text_length(source) == "max"):
         return "identity", None, None
-    literal = x.str_literal(child)
-    if context in COMPARE_CONTEXTS and {x.kind(source), x.kind(required)} == {"date", "time"} \
+    literal = str_literal(child)
+    if context in COMPARE_CONTEXTS and {kind(source), kind(required)} == {"date", "time"} \
             and (source.this == T.TIME) != (required.this == T.TIME):
-        return "refuse", None, TIME_COMPARE % (_what(source), _what(required), context)
+        return "refuse", None, TIME_COMPARE % (_what(source), _what(required), source_name(edge.parent))
+    if apart:
+        return _plan_null(edge, rc)
     if context in COMPARE_CONTEXTS:
         if _compare_same(source, required):
             if _dto_mix(source, required) and not literal:
-                return "refuse", None, DTO_DETAIL % (_what(source), _what(required), context)
+                return "refuse", None, DTO_DETAIL % (_what(source), _what(required), source_name(edge.parent))
             return "identity", None, None
     elif context == "arithmetic":
-        if x.kind(source) == "bit" and x.kind(required) in NUMBER_KINDS and rc.postgres:
+        if kind(source) == "bit" and kind(required) in NUMBER_KINDS and rc.postgres:
             pass
         else:
             return "identity", None, None
     elif context == "like":
-        if x.kind(source) == "text":
+        if kind(source) == "text":
             return "identity", None, None
     elif not changes(child, source, required, context, rc) and not _greatest_date(edge, rc):
         return "identity", None, None
-    if _dto_mix(source, required) and not literal:
-        return "refuse", None, DTO_DETAIL % (_what(source), _what(required), context)
-    kr = x.kind(required)
+    kr = kind(required)
     if literal and kr == "uuid":
         return "literal", None, "X24"
     if edge.shape == "literal" and kr in ("int", "decimal", "money", "bit", "text"):
@@ -528,14 +397,70 @@ def plan(edge, rc):
             return "refuse", None, folded[1]
         if folded is not None:
             return "literal", None, "fold"
-    if literal and kr in DATE_KINDS and (isinstance(edge.parent, L01_PARENTS) or _choose(edge.parent)):
+    if literal and kr in DATE_KINDS and (isinstance(edge.parent, L01_PARENTS) or is_choose(edge.parent)):
         return "literal", None, "L01"
+    return certify(edge, rc)
+
+
+NULL_FAMILIES = {"int": "number", "decimal": "number", "money": "number", "float": "number", "text": "text",
+                 "date": "date", "time": "time"}
+
+
+def _null_apart(source, required, rc):
+    """True when a typed NULL of ``source`` next to values of ``required`` has the type of another family on the
+    target, which then finds no operator or no common type (PostgreSQL has no operator integer = varchar). Oracle has
+    a number for a bit and a text for a uniqueidentifier, PostgreSQL a type of its own for each."""
+    if source is None or required is None:
+        return False
+    own_types = {"bit": "bit", "uuid": "uuid"} if rc.postgres else {"bit": "number", "uuid": "text"}
+    families = [own_types.get(kind(dtype), NULL_FAMILIES.get(kind(dtype))) for dtype in (source, required)]
+    return None not in families and families[0] != families[1]
+
+
+def _plan_null(edge, rc):
+    """The decision of a typed NULL of another family (``_null_apart``): the NULL of the required type, or the refusal
+    of a conversion that SQL Server does not permit (Msg 529) for a NULL too, also of a CAST inside the NULL."""
+    if _not_permitted(lookup(edge.source, edge.required, edge.context, edge.shape, rc)):
+        return certify(edge, rc)
+    cast = edge.child
+    while isinstance(cast, (exp.Paren, exp.Cast)):
+        if isinstance(cast, exp.Cast) and not made(cast):
+            source = sql_type(cast.this)
+            if rejected_types(source, cast.to, isinstance(cast, exp.TryCast), rc):
+                return "refuse", None, REFUSED_CAST % (_what(source), _what(cast.to), tsql_convert.MSG_529)
+        cast = cast.this
+    return "literal", None, "null"
+
+
+def _not_permitted(entry):
+    return entry is not None and entry.recipe == tsql_convert.RECIPE_REFUSE \
+        and entry.validation == tsql_convert.MSG_529
+
+
+XML_KINDS = {"text", "other"}
+
+
+def rejected_types(source, to, safe, rc):
+    if source is None:
+        return False
+    if T.XML in (source.this, to.this):
+        return not {kind(source), kind(to)} <= XML_KINDS
+    return _not_permitted(lookup(source, to, "try_cast" if safe else "cast", tsql_convert.SHAPE_ANY, rc))
+
+
+def certify(edge, rc):
+    """The decision (``plan``) of an edge whose child converts, from the conversion table: a child recipe, or the
+    refusal of a pair that the table does not certify or refuses, and of a datetimeoffset mix that is no literal."""
+    source, required, context = edge.source, edge.required, edge.context
+    if _dto_mix(source, required) and not str_literal(edge.child):
+        return "refuse", None, DTO_DETAIL % (_what(source), _what(required), source_name(edge.parent))
     entry = lookup(source, required, context, edge.shape, rc)
     if entry is None:
-        return "refuse", None, NOT_CERTIFIED % (_what(source), _what(required), context, rc.target, rc.mode)
+        return "refuse", None, REFUSED % (_what(source), _what(required), source_name(edge.parent),
+                                          tsql_convert.UNTESTED)
     if entry.recipe == tsql_convert.RECIPE_REFUSE:
-        return "refuse", entry, REFUSED % (_what(source), _what(required), context,
-                                           entry.validation or "the conversion table refuses it")
+        return "refuse", entry, REFUSED % (_what(source), _what(required), source_name(edge.parent),
+                                           entry.validation or tsql_convert.UNTESTED)
     return "child", entry, None
 
 
@@ -551,15 +476,14 @@ def _greatest_date(edge, rc):
     converts every argument to the type of the first one, SQL Server to the type of highest precedence, so the
     argument gets the child recipe (X30 refuses a mix of date types that is left)."""
     return bool(getattr(rc, "oracle", False)) and isinstance(edge.parent, (exp.Greatest, exp.Least)) \
-        and _x().kind(edge.source) in DATE_KINDS
+        and kind(edge.source) in DATE_KINDS
 
 
 def implicit_cast(value, required, context, shape=None):
     """The child recipe: ``CAST(value AS <required>)`` of the T-SQL tree, typed and marked ``tsql_cast_src`` =
     "implicit:<context>" and ``tsql_edge_shape`` = the shape of the edge (``shape_of`` of the T-SQL child), which
-    ``tsql_expr.lower_cast`` lowers through the edge table with the same context and shape as ``plan``."""
-    x = _x()
-    cast = x.set_type(exp.Cast(this=value, to=required.copy()), required.copy())
+    ``tsql_casts.lower_cast`` lowers through the edge table with the same context and shape as ``plan``."""
+    cast = set_type(exp.Cast(this=value, to=required.copy()), required.copy())
     cast.meta["tsql_cast_src"] = "implicit:" + context
     cast.meta["tsql_edge_shape"] = shape or shape_of(value)
     return cast
@@ -601,16 +525,14 @@ def needs_guard(source, required, context):
 
 
 def range_guard(value, required, rc):
-    """The range guard of policy E3 around the lowered date or datetime2 ``value`` that a result
+    """The range guard around the lowered date or datetime2 ``value`` that a result
     edge converts to datetime or smalldatetime (``required``), typed as ``value``: below 1753-01-01 (smalldatetime:
     1900-01-01) and, for smalldatetime, from 2079-06-06 23:59:30 it raises an error of the conversion class where
     SQL Server raises Msg 242 (Oracle ORA-01722, PostgreSQL invalid input syntax, after a STABLE zero so that the
     error waits for the run time); a datetime2 value at or after 9999-12-31 23:59:59.998333 into datetime is
     9999-12-31 23:59:59.997, the value that SQL Server gives. The D14 cast lowers the guarded value. A random or
     sequence value in ``value`` is refused (the guard names it several times)."""
-    from . import tsql_dates
-    x = _x()
-    vtype = x.sql_type(value)
+    vtype = sql_type(value)
     if vtype is None or vtype.this not in (T.DATE, T.DATETIME2) or required.this not in GRID_TYPES:
         return value
     if _volatile(value, rc):
@@ -620,7 +542,7 @@ def range_guard(value, required, rc):
     low = GUARD_LOW[required.this]
     message = GUARD_TEXT % ("datetime" if required.this == T.DATETIME else "smalldatetime")
     if rc.oracle:
-        raised = tsql_dates.o_raise([message, " || TO_CHAR(", value, ", 'YYYY-MM-DD')"], date=date)
+        raised = o_raise([message, " || TO_CHAR(", value, ", 'YYYY-MM-DD')"], date=date)
     else:
         raised = ["CAST(", message, " || CAST(", value, " AS TEXT) || SUBSTR('x', 1, 0 * PG_BACKEND_PID()) AS ",
                   "DATE" if date else "TIMESTAMP", ")"]
@@ -633,7 +555,7 @@ def range_guard(value, required, rc):
         pieces += [" WHEN ", value, " >= TIMESTAMP '9999-12-31 23:59:59.998333' THEN TIMESTAMP "
                    "'9999-12-31 23:59:59.997'"]
     pieces += [" ELSE ", value, " END"]
-    return tsql_dates._node(pieces, vtype.sql(dialect="tsql"), atomic=True, ora="DATE" if date else "TIMESTAMP")
+    return _node(pieces, vtype.sql(dialect="tsql"), atomic=True, ora="DATE" if date else "TIMESTAMP")
 
 
 def implicit_context(node):
@@ -647,48 +569,44 @@ def implicit_context(node):
 def fold_uuid(node, rc):
     """The uniqueidentifier literal fold (the family fold of the edge pass; it replaces ``tsql_expr._uuid_literal``):
     the text literal ``node`` as SQL Server converts it next to a uniqueidentifier value: the guid at its start
-    (``tsql_expr.uuid_text_value``), ``CAST('<guid>' AS UUID)`` on PostgreSQL (uuid_in reads more forms than SQL
+    (``tsql_numbers.uuid_text_value``), ``CAST('<guid>' AS UUID)`` on PostgreSQL (uuid_in reads more forms than SQL
     Server: 32 hex digits) and the upper-case text on Oracle (a uniqueidentifier is VARCHAR2(36) of the SQL Server
     text there); R25 (Msg 8169) for a text that is not one."""
-    x = _x()
-    text = x.literal_text(node)
-    guid = x.uuid_text_value(text)
+    text = literal_text(node)
+    guid = uuid_text_value(text)
     if guid is None:
         rc.refuse("R25", node=node, detail="'%s' next to a uniqueidentifier value: SQL Server converts the text and "
                   "raises Msg 8169 (it is not a uniqueidentifier text)" % text[:40])
         return None
     if rc.postgres:
-        return x.own(exp.Cast(this=x.lit(guid), to=exp.DataType.build("UUID", dialect="postgres")), "X24",
-                     "uniqueidentifier")
-    return x.own(x.lit(guid.upper()), "X24", "uniqueidentifier")
+        return own(exp.Cast(this=lit(guid), to=exp.DataType.build("UUID", dialect="postgres")), "X24",
+                   "uniqueidentifier")
+    return own(lit(guid.upper()), "X24", "uniqueidentifier")
 
 
 def source_type(node, rc):
     """The T-SQL type of a child of an edge: ``sql_type``, or for a clock function that the type owner types only
     after D01 (GETDATE and CURRENT_TIMESTAMP datetime, SYSDATETIME datetime2(7), SYSDATETIMEOFFSET datetimeoffset(7)
-    ..) the type of its D rule kind (``tsql_dates.kind_of``): ``ISNULL(due_date, GETDATE())`` is a date."""
-    x = _x()
-    if node is None or _bare_null(node):
+    ..) the type of its D rule kind (``tsql_date_text.kind_of``): ``ISNULL(due_date, GETDATE())`` is a date."""
+    if node is None or is_untyped_null(node):
         return None
-    dtype = x.sql_type(node)
+    dtype = sql_type(node)
     if dtype is not None:
         return dtype
     inner = node
     while isinstance(inner, exp.Paren):
         inner = inner.this
-    from . import tsql_dates
-    if isinstance(inner, (exp.CurrentTimestamp, exp.CurrentTimestampLTZ)) or x.tsql_name(inner) in tsql_dates.CLOCKS:
-        kind, digits = tsql_dates.kind_of(inner, rc)
+    if isinstance(inner, (exp.CurrentTimestamp, exp.CurrentTimestampLTZ)) or tsql_name(inner) in CLOCKS:
+        kind, digits = kind_of(inner, rc)
         if kind is not None:
-            return x.build_type(tsql_dates.type_text(kind, digits))
+            return build_type(type_text(kind, digits))
     return None
 
 
 def _precedence(nodes, rc):
-    """``tsql_expr._precedence_type`` of ``nodes`` with the types of ``source_type``."""
-    x = _x()
+    """``tsql_types._precedence_type`` of ``nodes`` with the types of ``source_type``."""
     nodes = [n for n in nodes if n is not None]
-    return x._precedence_type(nodes, vtypes={id(n): source_type(n, rc) for n in nodes})
+    return _precedence_type(nodes, vtypes={id(n): source_type(n, rc) for n in nodes})
 
 
 def _unknown_mix(node, values, rc):
@@ -698,30 +616,27 @@ def _unknown_mix(node, values, rc):
     converts them to a type that the translation cannot name; True then. A value of unknown type in a typed statement
     is refused too. Else (a
     statement with an untyped table, W19) the edges stay identity edges of unknown type."""
-    x = _x()
-    kinds = {x._kind_from(v, source_type(v, rc)) for v in values if v is not None and not _is_null(v)} - {None, "null"}
+    kinds = {_kind_from(v, source_type(v, rc)) for v in values if v is not None and not _is_null(v)} - {None, "null"}
     if len(kinds) > 1 and getattr(rc, "typed", False):
-        rc.refuse("R25", node=node, detail=UNKNOWN_RESULT % (type(node).__name__, ", ".join(sorted(kinds))))
+        rc.refuse("R25", node=node, detail=UNKNOWN_RESULT % (source_name(node), ", ".join(sorted(kinds))))
         return True
-    return _unknown_child(node, values, "implicit", rc)
+    return _unknown_child(node, values, rc)
 
 
-def _unknown_child(node, values, context, rc):
+def _unknown_child(node, values, rc):
     """R25 (and True) when a value of ``values`` that is no NULL and that no rule made has no known type
     (``source_type``) in a typed statement (``_typed_statement``): the edge needs its type; False else."""
-    x = _x()
     for value in values:
-        if value is None or _is_null(value) or x.made(value) or value.meta_get("tsql_raw"):
+        if value is None or _is_null(value) or made(value) or value.meta_get("tsql_raw"):
             continue
         if source_type(value, rc) is None and _typed_statement(rc):
-            rc.refuse("R25", node=node, detail=UNKNOWN_CHILD % (value.sql(dialect="tsql")[:60], context,
-                                                                type(node).__name__))
+            rc.refuse("R25", node=node, detail=UNKNOWN_CHILD % (value.sql(dialect="tsql")[:60],
+                                                                source_name(node)))
             return True
     return False
 
 
-DECIMAL_TEXT = re.compile(r"\s*[+-]?(\d+\.?\d*|\.\d+)\s*")
-OVERFLOW = ("SQL Server raises Msg %s (the constant %s does not fit %s, the type that the %s edge converts it to)")
+OVERFLOW = ("SQL Server raises Msg %s (the constant %s does not fit %s, the type that SQL Server converts it to)")
 
 
 def _int_overflow(text, number, required):
@@ -736,6 +651,22 @@ def _int_overflow(text, number, required):
     return "8115"
 
 
+STAR_TYPES = (T.TINYINT, T.UTINYINT, T.SMALLINT, T.INT)
+
+
+def _text_decimal(text, required):
+    """The value of a text converted to the decimal or money type ``required`` (``tsql_facts.read_number_text``, the
+    grammar that SQL Server reads), None for a text that is no number there and for a text without a digit (L06
+    converts a blank text), "range" for a value that the type does not hold."""
+    if not re.search(r"[0-9]", text):
+        return None
+    target = tsql_convert.type_key(required)
+    value = tsql_facts.read_number_text(text, target)
+    if isinstance(value, tsql_facts.Raise):
+        return None if value.msg == tsql_facts.TEXT_ERRORS[target.split("(")[0]] else "range"
+    return None if value is None else Decimal(value.numerator) / Decimal(value.denominator)
+
+
 def fold_literal(child, required, rc):
     """The validating literal fold of the number, bit and text families (the family folds of the edge pass; they
     replace ``tsql_expr._fold_number_text`` and ``_literal_for_type``): the literal ``child`` (a number literal, also
@@ -746,13 +677,16 @@ def fold_literal(child, required, rc):
     read as that type converts at run time through the child recipe of ``lower_cast``, which raises where SQL Server
     raises). An integer type truncates a decimal; a decimal or money type rounds half away from zero at its scale; a
     bit is n <> 0 or the text 'true' / 'false' / an integer text; a text type takes the text of an integer or a
-    decimal literal (cut, padded to char(n), '*' for an integer that is too long for a non-Unicode type) or the first
-    characters of a text."""
-    x = _x()
-    kr = x.kind(required)
-    text = x.literal_text(child) if x.str_literal(child) else None
-    number = x.number_value(child) if text is None else None
+    decimal literal (cut, padded to char(n), '*' for a tinyint, smallint or int that is too long for a non-Unicode
+    type) or the first characters of a text."""
+    kr = kind(required)
+    text = literal_text(child) if str_literal(child) else None
+    number = number_value(child) if text is None else None
     if text is None and number is None:
+        return None
+    length = text_length(required) if kr == "text" else None
+    if text is not None and not (isinstance(child, exp.National) or child.meta_get("tsql_national")) \
+            and code_page_misfits(text[:length] if isinstance(length, int) else text):
         return None
     if number is not None and _inexact_literal(child):
         return None
@@ -761,87 +695,84 @@ def fold_literal(child, required, rc):
         if number is not None:
             value = int(number)
         else:
-            value = x.int_text_value(text, T.BIGINT)
+            value = int_text_value(text, T.BIGINT)
             if value is None:
                 return None
-        low, high = x.INT_RANGES.get(required.this, x.INT_RANGES[T.INT])
+        low, high = INT_RANGES.get(required.this, INT_RANGES[T.INT])
         if not low <= value <= high:
             return "refuse", OVERFLOW % (_int_overflow(text, number, required), (text or str(number))[:40],
-                                         _what(required), "implicit")
-        return "literal", x.own(x.num(value), EDGE_RULE, tsql)
+                                         _what(required))
+        return "literal", own(num(value), EDGE_RULE, tsql)
     if kr in ("decimal", "money"):
+        ps = ps_of(required)
         if number is None:
-            if not DECIMAL_TEXT.fullmatch(text):
-                return None
-            number = Decimal(text.strip())
-        ps = x.ps_of(required)
-        if ps is None:
+            number = _text_decimal(text, required)
+        if ps is None or number is None:
             return None
         p, scale = ps
-        rounded = number.copy_abs().quantize(Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP).copy_sign(number)
-        if required.this in (T.MONEY, T.SMALLMONEY):
-            low, high = x.MONEY_TRY_RANGE[required.this][1:]
-            fits = low <= rounded <= high
-        else:
-            fits = rounded.copy_abs() < Decimal(10) ** (p - scale)
+        fits = number != "range"
+        if fits:
+            rounded = number.copy_abs().quantize(Decimal(1).scaleb(-scale), rounding=ROUND_HALF_UP).copy_sign(number)
+            if required.this in (T.MONEY, T.SMALLMONEY):
+                low, high = MONEY_TRY_RANGE[required.this][1:]
+                fits = low <= rounded <= high
+            else:
+                fits = rounded.copy_abs() < Decimal(10) ** (p - scale)
         if not fits:
-            return "refuse", OVERFLOW % ("8115", (text or str(number))[:40], _what(required), "implicit")
-        return "literal", x.own(x.num(rounded), EDGE_RULE, tsql)
+            return "refuse", OVERFLOW % ("8115", (text or str(number))[:40], _what(required))
+        return "literal", own(num(rounded), EDGE_RULE, tsql)
     if kr == "bit":
-        flag = (number != 0) if number is not None else x.bit_text_flag(text)
+        flag = (number != 0) if number is not None else bit_text_flag(text)
         if flag is None:
             return None
-        return "literal", x.bit_literal(flag, rc)
+        return "literal", bit_literal(flag, rc)
     if kr == "text":
-        length = x.text_length(required)
-        fixed = required.this in (T.CHAR, T.NCHAR)
         if number is not None:
-            source = x._num_text(child)
+            source = _num_text(child)
             if source is None or re.search(r"[eE]", source):
                 return None
             source = _number_text(number, source)
             if isinstance(length, int) and len(source) > length:
-                if "." in source or required.this in x.UNICODE_TYPES:
-                    return "refuse", OVERFLOW % ("8115", source[:40], _what(required), "implicit")
-                return "literal", x.own(x.lit("*"), EDGE_RULE, tsql)
+                dtype = sql_type(child)
+                if dtype is None or dtype.this not in STAR_TYPES or required.this in UNICODE_TYPES:
+                    return "refuse", OVERFLOW % ("8115", source[:40], _what(required))
+                return "literal", own(lit("*"), EDGE_RULE, tsql)
         else:
-            if not text.isascii() and required.this not in x.UNICODE_TYPES:
+            if not text.isascii() and required.this not in UNICODE_TYPES:
                 return None
-            source = text[:length] if isinstance(length, int) else text
-        if fixed and isinstance(length, int):
-            source = source.ljust(length)
-        return "literal", x.own(x.lit(source), EDGE_RULE, tsql, nonnull=True)
+            source = text
+        source = fit_text(source, required, length)
+        if source is None:
+            return None
+        return "literal", own(lit(source), EDGE_RULE, tsql, nonnull=True)
     return None
 
 
 def fold_raise(child, required, rc):
-    """The run-time error of a literal that SQL Server cannot convert to ``required`` in a lazy edge
-   : an error of the class of the SQL Server message
-    (``fold_literal``) when the target reads the branch, typed ``required`` and made by E01: Msg 8114 (a text into
-    bigint) a conversion error (``tsql_expr.raise_text``), the others an overflow (``tsql_expr.raise_overflow``). A
-    VALUES row stays refused."""
-    x = _x()
+    """The run-time error of a literal that SQL Server cannot convert to ``required`` in a lazy edge: an error of the
+    class of the SQL Server message (``fold_literal``) when the target reads the branch, typed ``required`` and made by
+    E01: Msg 8114 (a text into bigint) a conversion error (``tsql_numbers.raise_text``), the others an overflow
+    (``tsql_numbers.raise_overflow``). A VALUES row stays refused."""
     folded = fold_literal(child, required, rc)
     found = re.search(r"Msg (\d+)", folded[1] if folded is not None else "")
-    target = x.target_type(required, rc).sql(dialect="oracle" if rc.oracle else "postgres")
+    target = target_type(required, rc).sql(dialect="oracle" if rc.oracle else "postgres")
     value = child.copy()
     if found is not None and found.group(1) == "8114":
-        text = value if x.str_literal(value) else x.lit(value.sql(dialect="tsql"))
-        node = x.raise_text(text, rc, target)
+        text = value if str_literal(value) else lit(value.sql(dialect="tsql"))
+        node = raise_text(text, rc, target)
     else:
-        node = x.raise_overflow(value, rc, "TEXT" if x.kind(required) == "text" else target)
-    return x.own(node, EDGE_RULE, required.sql(dialect="tsql"), strict=True)
+        node = raise_overflow(value, rc, "TEXT" if kind(required) == "text" else target)
+    return own(node, EDGE_RULE, required.sql(dialect="tsql"), strict=True)
 
 
 def _inexact_literal(child):
     """True for a float literal (its value is the double of the text: 1.005E0 is 1.00499..) or a money literal ($2.7
     rounds into an int, a decimal literal truncates): the literal fold does not take them, the child recipe of
     ``lower_cast`` converts them as the explicit CAST does."""
-    x = _x()
     inner = child
     while isinstance(inner, (exp.Paren, exp.Neg)):
         inner = inner.this
-    return x.float_literal(inner) or bool(inner.meta_get("tsql_money")) or x.kind(x.sql_type(child)) in (
+    return float_literal(inner) or bool(inner.meta_get("tsql_money")) or kind(sql_type(child)) in (
         "money", "float")
 
 
@@ -860,8 +791,7 @@ def _apply(edge, ledger, rc, wrap=None, form=None):
     wraps the child (``wrap``: the wrapper of a select-list value), a uniqueidentifier literal folds. ``form``: the
     PostgreSQL form of the bit values of the group of the edge (``pg_bit_form``): a child converted to bit in an
     "int" group is 1 or 0, not a boolean."""
-    x = _x()
-    integer = form == "int" and edge.required is not None and x.kind(edge.required) == "bit"
+    integer = form == "int" and edge.required is not None and kind(edge.required) == "bit"
     edge = ledger.record(edge)
     if edge.decision is None:
         decision, entry, reason = plan(edge, rc)
@@ -873,9 +803,9 @@ def _apply(edge, ledger, rc, wrap=None, form=None):
         rc.refuse("R25", node=edge.parent, detail=edge.reason)
         return edge
     if edge.decision == "child":
-        build = wrap or x.wrap_in_place
+        build = wrap or wrap_in_place
         if integer:
-            build(edge.child, lambda v, r=edge.required, c=edge.context, h=edge.shape: x.own(exp.Cast(
+            build(edge.child, lambda v, r=edge.required, c=edge.context, h=edge.shape: own(exp.Cast(
                 this=implicit_cast(v, r, c, h), to=exp.DataType.build("INT", dialect="postgres")), "X16", "int",
                 strict=True))
         else:
@@ -885,47 +815,42 @@ def _apply(edge, ledger, rc, wrap=None, form=None):
         folded = fold_literal(edge.child, edge.required, rc)
         if folded is not None and folded[0] == "literal":
             if isinstance(folded[1], exp.Boolean) and integer:
-                folded = "literal", x.own(x.num(1 if folded[1].this else 0), "X15", "bit")
-            slot = edge.child.meta_get("tsql_slot")
-            edge.child.replace(folded[1])
-            if slot is not None:
-                folded[1].meta["tsql_slot"] = slot
+                folded = "literal", own(num(1 if folded[1].this else 0), "X15", "bit")
+            edge.child.replace(keep_slot(edge.child, folded[1]))
             rc.applied(EDGE_RULE)
     elif edge.decision == "literal" and edge.reason == "raise":
-        new = fold_raise(edge.child, edge.required, rc)
-        slot = edge.child.meta_get("tsql_slot")
-        edge.child.replace(new)
-        if slot is not None:
-            new.meta["tsql_slot"] = slot
+        edge.child.replace(keep_slot(edge.child, fold_raise(edge.child, edge.required, rc)))
+        rc.applied(EDGE_RULE)
+    elif edge.decision == "literal" and edge.reason == "L01":
+        edge.child.meta[L01_DUE] = True
+    elif edge.decision == "literal" and edge.reason == "null":
+        new = own(exp.Cast(this=exp.Null(), to=exp.DataType.build("INT", dialect="postgres")), "X16", "bit") \
+            if integer else typed_null(rc, edge.required.sql(dialect="tsql"))
+        edge.child.replace(keep_slot(edge.child, new))
         rc.applied(EDGE_RULE)
     elif edge.decision == "literal" and edge.reason == "X24":
         new = fold_uuid(edge.child, rc)
         if new is not None:
-            slot = edge.child.meta_get("tsql_slot")
-            edge.child.replace(new)
-            if slot is not None:
-                new.meta["tsql_slot"] = slot
+            edge.child.replace(keep_slot(edge.child, new))
             rc.applied(EDGE_RULE)
     return edge
 
 
 def pg_bit_form(values, rc):
-    """The one owner of the physical form of the bit values of an edge group on PostgreSQL: the operands of a comparison, IN,
-BETWEEN, ANY and
-    ALL, the results of CASE, IIF, CHOOSE, COALESCE, ISNULL and NULLIF, the rows of a column of a set operation or a
-    VALUES list. "int" when every bit value of the group is an integer there (``tsql_expr.bit_boolean`` false: a bit
-    variable value, also a NULL one, a number, a CASE of numbers, a scalar subquery of one, arithmetic:
-    ``tsql_expr._pg_integer_form``), "bool" when one is a boolean (a bit column, a CAST to bit, a comparison); None
-    on Oracle or for a group with no bit value (a bare NULL takes the form of the others). A child that
-    converts to bit takes the form of its group (``_apply``), and in a "bool" group the integer values take
+    """The one owner of the physical form of the bit values of an edge group on PostgreSQL: the operands of a
+    comparison, IN, BETWEEN, ANY and ALL, the results of CASE, IIF, CHOOSE, COALESCE, ISNULL and NULLIF, the rows of a
+    column of a set operation or a VALUES list. "int" when every bit value of the group is an integer there
+    (``tsql_types.bit_boolean`` false: a bit variable value, also a NULL one, a number, a CASE of numbers, a scalar
+    subquery of one, arithmetic: ``tsql_types._pg_integer_form``), "bool" when one is a boolean (a bit column, a CAST to
+    bit, a comparison); None on Oracle or for a group with no bit value (a bare NULL takes the form of the others). A
+    child that converts to bit takes the form of its group (``_apply``), and in a "bool" group the integer values take
     ``CAST(v AS BOOLEAN)`` (``pg_bit_settle``): PostgreSQL raises for an integer next to a boolean."""
     if not rc.postgres:
         return None
-    x = _x()
-    bits = [v for v in values if v is not None and not isinstance(v, exp.Null) and x.bit_value(v)]
+    bits = [v for v in values if v is not None and not isinstance(v, exp.Null) and bit_value(v)]
     if not bits:
         return None
-    return "bool" if any(x.bit_boolean(v, rc) for v in bits) else "int"
+    return "bool" if any(bit_boolean(v, rc) for v in bits) else "int"
 
 
 def pg_bit_settle(values, form, rc, wrap=None):
@@ -934,72 +859,100 @@ def pg_bit_settle(values, form, rc, wrap=None):
     is TRUE or FALSE."""
     if form != "bool":
         return
-    x = _x()
-    build = wrap or x.wrap_in_place
+    build = wrap or wrap_in_place
     for value in values:
-        if value is None or isinstance(value, exp.Null) or value.parent is None or not x.bit_value(value) \
-                or x.bit_boolean(value, rc):
+        if value is None or isinstance(value, exp.Null) or value.parent is None or not bit_value(value) \
+                or bit_boolean(value, rc):
             continue
-        build(value, lambda v: x.own(_pg_boolean_of(v), "X16", "bit", strict=True))
+        build(value, lambda v: own(_pg_boolean_of(v), "X16", "bit", strict=True))
         rc.applied("X16")
 
 
-def _stored_query(root):
-    """The query whose columns a statement stores as new columns: the select of SELECT .. INTO (also a set operation
-    whose first select has INTO), of CREATE VIEW and of ALTER VIEW; else None."""
-    if isinstance(root, exp.Create) and (root.kind or "").upper() == "VIEW" and isinstance(root.expression,
-                                                                                         exp.Query):
+def view_query(root):
+    """The query of CREATE VIEW and of ALTER VIEW, else None."""
+    if isinstance(root, exp.Create) and (root.kind or "").upper() == "VIEW" and isinstance(root.expression, exp.Query):
         return root.expression
     if isinstance(root, exp.Alter) and (root.args.get("kind") or "").upper() == "VIEW":
         actions = root.args.get("actions") or ()
         return actions[0] if len(actions) == 1 and isinstance(actions[0], exp.Query) else None
+    return None
+
+
+def _stored_query(root):
+    """The query whose columns a statement stores as new columns: the select of SELECT .. INTO (also a set operation
+    whose first select has INTO) and ``view_query``; else None."""
+    query = view_query(root)
+    if query is not None:
+        return query
     first = root
     while isinstance(first, exp.SetOperation):
         first = first.this
     if isinstance(first, exp.Select) and first.args.get("into") is not None:
-        return root
+        return wrapped_set(root)
     return None
 
 
 def _stored_columns(query):
     """[[the values of one stored column], ..] of ``query`` with the T-SQL type of each column: the items of a select,
-    the rows of a set operation (``tsql_expr.set_operation_types``)."""
-    x = _x()
+    the rows of a set operation (``tsql_types.set_operation_types``)."""
     if isinstance(query, exp.Select):
         values = [item.this if isinstance(item, exp.Alias) else item for item in query.expressions]
-        return [([value], x.sql_type(value)) for value in values if not isinstance(value, exp.Star)
+        return [([value], sql_type(value)) for value in values if not isinstance(value, exp.Star)
                 and not (isinstance(value, exp.Column) and isinstance(value.this, exp.Star))]
-    typed = x.set_operation_types(query) if isinstance(query, exp.SetOperation) else None
+    typed = set_operation_types(query) if isinstance(query, exp.SetOperation) else None
     if typed is None or typed.rows is None:
         return []
     return [([row[index] for row in typed.rows], dtype) for index, dtype in enumerate(typed.types)]
 
 
+def _number_for_bit(value, rc):
+    if not bit_value(value):
+        return False
+    if rc.postgres:
+        return not bit_boolean(value, rc)
+    if rc.column(value) is not None:
+        return False
+    items = _pg_derived_items(value) if isinstance(value, exp.Column) else None
+    return not items or any(not _is_null(item) and _number_for_bit(item, rc) for item in items)
+
+
+def _name_starred_bits(select, rc):
+    written = select.expressions
+    if not any(map(is_star, written)) or not _expand_stars(select, rc):
+        return
+    kept = {id(item) for item in written}
+    numbers = [item for item in select.expressions if id(item) not in kept and _number_for_bit(item, rc)]
+    if not numbers:
+        select.set("expressions", written)
+    for item in numbers:
+        alias = free_ident(item.name, rc.target, "alias")
+        wrap_in_place(item, lambda v, alias=alias: exp.Alias(this=v, alias=alias))
+
+
 def storage_bits(root, rc):
-    """A bit column that SELECT .. INTO, CREATE VIEW or ALTER VIEW stores: the column of the target is the bit column of a
-created table.
-    PostgreSQL: boolean, so the integer form of a bit value (a bit variable, ~, & | ^ of a bit, a CASE of 1 and 0)
-    takes ``CAST(v AS BOOLEAN)`` (``pg_bit_settle``; it made an INTEGER column). Oracle: NUMBER(1), so a bit value
-    that is no catalogue bit column takes ``CAST(v AS NUMBER(1))`` (CREATE TABLE AS SELECT and a view made a NUMBER
-    column)."""
+    """A bit column that SELECT .. INTO, CREATE VIEW or ALTER VIEW stores: the column of the target is the bit column of
+    a created table. PostgreSQL: boolean, so the integer form of a bit value (a bit variable, ~, & | ^ of a bit, a CASE
+    of 1 and 0) takes ``CAST(v AS BOOLEAN)`` (``pg_bit_settle``). Oracle: NUMBER(1), so a bit value that is no
+    catalogue bit column takes ``CAST(v AS NUMBER(1))``."""
     query = _stored_query(root)
     if query is None:
         return
-    x = _x()
+    if isinstance(query, exp.Select):
+        _name_starred_bits(query, rc)
     for values, dtype in _stored_columns(query):
-        if x.kind(dtype) != "bit":
+        if kind(dtype) != "bit":
             continue
         bits = [v for v in values if v is not None and not isinstance(v, exp.Null) and v.parent is not None
-                and x.bit_value(v)]
+                and bit_value(v)]
         if rc.postgres:
-            pg_bit_settle(bits, "bool", rc, wrap=x._wrap_value)
+            pg_bit_settle(bits, "bool", rc, wrap=_wrap_value)
             continue
         for value in bits:
             if _is_null(value) or (isinstance(value, exp.Column) and rc.column(value) is not None):
                 continue
-            x._wrap_value(value, lambda v: x.own(exp.Cast(this=v, to=exp.DataType.build("NUMBER(1)",
-                                                                                        dialect="oracle")),
-                                                 "X16", "bit", strict=True))
+            _wrap_value(value, lambda v: own(exp.Cast(this=v, to=exp.DataType.build("NUMBER(1)",
+                                                                                    dialect="oracle")),
+                                             "X16", "bit", strict=True))
             rc.applied("X16")
 
 
@@ -1020,13 +973,12 @@ def compare_required(source, required, context):
     ('256' = CAST(1 AS tinyint) is false, '1.5'
     raises Msg 245 "to data type int"), a text compared with a time, datetime2 or datetimeoffset value is read with 7
     fraction digits ('13:45:10.1234567' > CAST('13:45:10.123' AS time(3))). Every other type is the CAST type."""
-    x = _x()
-    if context not in COMPARE_CONTEXTS or source is None or required is None or x.kind(source) != "text":
+    if context not in COMPARE_CONTEXTS or source is None or required is None or kind(source) != "text":
         return required
     if required.this in (T.TINYINT, T.UTINYINT, T.SMALLINT):
-        return x.build_type("int")
+        return build_type("int")
     if required.this in (T.TIME, T.DATETIME2, T.TIMESTAMPTZ) and _fraction(required) < 7:
-        return x.build_type({T.TIME: "time(7)", T.DATETIME2: "datetime2(7)"}.get(required.this, "datetimeoffset(7)"))
+        return build_type({T.TIME: "time(7)", T.DATETIME2: "datetime2(7)"}.get(required.this, "datetimeoffset(7)"))
     return required
 
 
@@ -1043,10 +995,8 @@ def _settle(edges, ledger, rc, group=()):
     fold) is refused (R25): the caller must split the node into its comparisons (``_converts_apart``). The children
     and the values of ``group`` (the values of the group that are no edge: the first argument of ISNULL, the value of
     LAG) take the PostgreSQL bit form of the group (``pg_bit_form``)."""
-    values = []
-    for value in list(group) + [edge.child for edge in edges]:
-        if value is not None and all(value is not v for v in values):
-            values.append(value)
+    children = [value for value in list(group) + [edge.child for edge in edges] if value is not None]
+    values = list({id(value): value for value in children}.values())
     form = pg_bit_form(values, rc)
     _settle_edges(edges, ledger, rc, form)
     pg_bit_settle(values, form, rc)
@@ -1089,8 +1039,7 @@ def _converts_apart(node, slot, child, context, types, rc):
 
 
 def _volatile(node, rc):
-    x = _x()
-    return any(x.volatile_counts(node, rc))
+    return any(volatile_counts(node, rc))
 
 
 def _refuse_copy(node, what, rc):
@@ -1098,15 +1047,14 @@ def _refuse_copy(node, what, rc):
 
 
 def _d14_pair(a, b, rc):
-    """True when ``a`` and ``b`` are a D14 pair: one a datetime on the 1/300 s grid, the other a datetime2, time or
-    datetimeoffset value (``tsql_dates._grid_value`` and ``_fine_value``, the classification of D14 itself)."""
-    from . import tsql_dates
+    """(datetime on the 1/300 s grid, datetime2, time or datetimeoffset value) when ``a`` and ``b`` are a D14 pair
+    (``d14_sides``, the classification of D14 itself), else None; a typed NULL and a time next to another kind are
+    none."""
     if _is_null(a) or _is_null(b):
-        return False
-    if (tsql_dates.kind_of(a, rc)[0] == "time") != (tsql_dates.kind_of(b, rc)[0] == "time"):
-        return False
-    return (tsql_dates._grid_value(a, rc) and tsql_dates._fine_value(b, rc)) or \
-        (tsql_dates._grid_value(b, rc) and tsql_dates._fine_value(a, rc))
+        return None
+    if (kind_of(a, rc)[0] == "time") != (kind_of(b, rc)[0] == "time"):
+        return None
+    return d14_sides(a, b, rc)
 
 
 def _owe(parent, slot, index, child, context, required, rule, ledger, rc):
@@ -1126,12 +1074,11 @@ def _quantified(node):
     return None
 
 
-def _output(query):
+def subquery_output(query):
     """The one output value of a subquery (an ``exp.Select`` with one item that is no ``*``), else None."""
-    x = _x()
     while isinstance(query, (exp.Subquery, exp.Paren)):
         query = query.this
-    if not isinstance(query, exp.Select) or len(query.expressions) != 1 or x._star(query.expressions[0]):
+    if not isinstance(query, exp.Select) or len(query.expressions) != 1 or is_star(query.expressions[0]):
         return None
     item = query.expressions[0]
     return item.this if isinstance(item, exp.Alias) else item
@@ -1143,7 +1090,7 @@ ROW_BOUND = ("the subquery of %s has %s and a row limit (TOP, OFFSET or FETCH): 
 
 def row_bound(query, order=True):
     """The row operation of the subquery ``query`` that reads the value of its one output before a row limit (TOP,
-    OFFSET, FETCH), else None (part 2, measured on SQL Server 2022:
+    OFFSET, FETCH), else None (measured on SQL Server 2022:
     ``CAST(16777216 AS real) = ANY (SELECT DISTINCT n FROM (VALUES (16777216), (16777217)) AS t(n) ORDER BY 1 OFFSET
     1 ROWS)`` is true, the int 16777217 is converted after the OFFSET; with the CAST to real inside the select list
     PostgreSQL merged the two values in DISTINCT and the OFFSET removed the row). "DISTINCT"; with ``order``, also an
@@ -1192,11 +1139,12 @@ def _rename_output(query):
 def _in_query(parent, subject, query, ledger, rc, slot):
     """IN (subquery), ANY, ALL, SOME: the subject and the output value of the subquery have the type of highest
     precedence of the two (context "in_query"); a D14 pair is refused, unless its datetime has no fraction (an Oracle
-    DATE: ``tsql_dates.dt_exact`` gives None, the exact value is the value). A set operation: ``_in_set_operation``."""
+    DATE: ``tsql_date_values.dt_exact`` gives None, the exact value is the value). A set operation:
+    ``_in_set_operation``."""
     if setop_outputs(query) is not None:
         _in_set_operation(parent, subject, query, ledger, rc)
         return
-    value = _output(query)
+    value = subquery_output(query)
     star = value is None and _star_query(query)
     if star:
         value = star_output(query, rc)
@@ -1209,6 +1157,8 @@ def _in_query(parent, subject, query, ledger, rc, slot):
         return
     required = _precedence([subject, value], rc)
     if required is None and _unknown_mix(parent, [subject, value], rc):
+        return
+    if _type_null_output(query, required, "in_query", ledger, rc, form=pg_bit_form([subject], rc)):
         return
     edges = [_edge(parent, "this", 0, subject, "in_query", required, rc),
              _edge(parent, slot, 0, value, "in_query", required, rc)]
@@ -1229,16 +1179,53 @@ def _in_query(parent, subject, query, ledger, rc, slot):
     _settle(edges, ledger, rc)
 
 
+def _type_null_output(query, required, context, ledger, rc, form=None):
+    """On PostgreSQL the untyped NULL that the subquery ``query`` selects gets the type ``required`` (True then):
+    PostgreSQL gives such an output the type text, which it does not compare or compute with a number or a date. The
+    first argument of ISNULL gets it on both targets, because its type is the type of the result."""
+    query = unwrap_query(query) if isinstance(query, exp.Expression) else None
+    typed = rc.postgres or context == "first"
+    value = subquery_output(query) if typed and isinstance(query, exp.Select) else None
+    if value is None or not is_untyped_null(value) or required is None or kind(required) == "text":
+        return False
+    edge = ledger.record(Edge(query, "expressions", 0, value, context, required=required, shape="literal"))
+    ledger.decide(edge, "literal", reason="null")
+    _apply(edge, ledger, rc, form=form)
+    _forget_types(query, rc)
+    return True
+
+
+def _forget_types(node, rc):
+    memo = rc.data.get(TYPE_MEMO)
+    while memo and node is not None:
+        memo.pop(id(node), None)
+        node = node.parent
+
+
+def _null_operand(node, other, context, ledger, rc):
+    """``_type_null_output`` of a scalar subquery beside a number or a bit: SQL Server types its untyped NULL as
+    int. A derived column that holds only an untyped NULL beside a value that is no text is refused: PostgreSQL gives
+    it the type text too, and the type that SQL Server gives it is not measured."""
+    inner, family = unparen(node), kind(source_type(other, rc))
+    if family in (None, "text"):
+        return
+    if isinstance(inner, exp.Subquery) and family in NUMBER_KINDS + ("bit",):
+        _type_null_output(node, build_type("int"), context, ledger, rc)
+    if not rc.postgres:
+        return
+    items = _pg_derived_items(inner) if isinstance(inner, exp.Column) else None
+    if items and all(is_untyped_null(item) for item in items):
+        rc.refuse("R25", node=node, detail=UNKNOWN_CHILD % (inner.sql(dialect="tsql")[:60],
+                                                            source_name(node.parent)))
+
+
 def _quantified_d14(parent, subject, value, rc):
     """Refuse (R25) and give True when ``subject`` and the output ``value`` of a quantified subquery are a D14 pair
     whose datetime has a fraction."""
-    if not _d14_pair(subject, value, rc):
+    pair = _d14_pair(subject, value, rc)
+    if pair is None or dt_exact(pair[0].copy(), rc) is None:
         return False
-    from . import tsql_dates
-    grid = subject if tsql_dates._grid_value(subject, rc) else value
-    if tsql_dates.dt_exact(grid.copy(), rc) is None:
-        return False
-    rc.refuse("R25", node=parent, detail=QUANTIFIED_D14 % type(parent).__name__)
+    rc.refuse("R25", node=parent, detail=QUANTIFIED_D14 % quantifier(parent))
     return True
 
 
@@ -1252,14 +1239,13 @@ def setop_outputs(query, rc=None):
     parentheses), from left to right; [] when a branch has no one output value; None when ``query`` is no set
     operation. With ``rc`` a branch whose output is ``*`` or ``t.*`` of one known column gives the stand-in of
     ``star_output``."""
-    x = _x()
     while isinstance(query, (exp.Subquery, exp.Paren)):
         query = query.this
     if not isinstance(query, exp.SetOperation):
         return None
     values = []
-    for leaf, _ in x.setop_leaves(x.setop_edges(query), query):
-        value = _output(leaf)
+    for leaf, _ in setop_leaves(setop_edges(query), query):
+        value = subquery_output(leaf)
         if value is None and rc is not None:
             value = star_output(leaf, rc)
         if value is None:
@@ -1277,27 +1263,25 @@ def _star_query(query):
     (a * without FROM is Q01's: SQL Server Msg 263)."""
     while isinstance(query, (exp.Subquery, exp.Paren)):
         query = query.this
-    return isinstance(query, exp.Select) and len(query.expressions) == 1 and _x()._star(query.expressions[0]) \
+    return isinstance(query, exp.Select) and len(query.expressions) == 1 and is_star(query.expressions[0]) \
         and query.args.get("from_") is not None
 
 
 def star_output(query, rc):
     """A stand-in for the one output of the select ``query`` that is ``*`` or ``t.*`` of one known column (the
-    catalogue, a derived table, a CTE or VALUES: ``tsql_query._star_columns``): a column node of that name, typed
-    with the T-SQL type of the column, that no tree holds; else None (part 2, so ``10 IN (SELECT * FROM (SELECT '10'
-    AS c) AS t UNION SELECT '9')``
-    and ``10 IN (SELECT * FROM (SELECT '10' AS c) AS t)`` got no in_query edge, and PostgreSQL raised "operator does
-    not exist: integer = text"; SQL Server 2022 gives 1)."""
+    catalogue, a derived table, a CTE or VALUES: ``tsql_outputs._star_columns``): a column node of that name, typed
+    with the T-SQL type of the column, that no tree holds; else None. Without the in_query edge
+    ``10 IN (SELECT * FROM (SELECT '10' AS c) AS t)`` raises "operator does not exist: integer = text" on PostgreSQL;
+    SQL Server 2022 gives 1."""
     if not _star_query(query):
         return None
     while isinstance(query, (exp.Subquery, exp.Paren)):
         query = query.this
-    from . import tsql_query
-    columns = tsql_query._star_columns(query.expressions[0], query, rc)
+    columns = _star_columns(query.expressions[0], query, rc)
     if not columns or len(columns) != 1 or not columns[0][2]:
         return None
     qualifier, name, tsql, _ = columns[0]
-    return _x().set_type(exp.column(name, qualifier), tsql)
+    return set_type(exp.column(name, qualifier), tsql)
 
 
 def _setop_converts(value, source, required):
@@ -1305,39 +1289,37 @@ def _setop_converts(value, source, required):
     ``required`` can change a value, merge two values or raise: every pair except one type, two text types, a wider
     integer type, an integer or decimal into a decimal that holds it (a number literal: its value), and an integer of
     the int range into float(53)."""
-    x = _x()
     if source is None or required is None or tsql_convert.type_key(source) == tsql_convert.type_key(required):
         return False
-    ks, kr = x.kind(source), x.kind(required)
+    ks, kr = kind(source), kind(required)
     if ks == kr == "text":
         return False
-    number = x.number_value(value) if ks in ("int", "decimal") else None
-    rank = x.INT_RANK.get(source.this, 5) if ks == "int" else None
+    number = number_value(value) if ks in ("int", "decimal") else None
+    rank = INT_RANK.get(source.this, 5) if ks == "int" else None
     if kr == "int" and rank is not None:
-        return not _int_fits(number, required) if number is not None else rank > x.INT_RANK.get(required.this, 0)
+        return not _int_fits(number, required) if number is not None else rank > INT_RANK.get(required.this, 0)
     if kr == "decimal" and ks in ("int", "decimal"):
         if number is not None:
             return not _decimal_fits(number, required)
-        sp, ss = x.ps_of(source)
-        p, s = x.ps_of(required)
+        sp, ss = ps_of(source)
+        p, s = ps_of(required)
         return ss > s or sp - ss > p - s
     if kr == "float" and rank is not None:
-        return rank > x.INT_RANK[T.INT] or x._real_type(required)
+        return rank > INT_RANK[T.INT] or is_real(required)
     return True
 
 
 def _in_set_operation(parent, subject, query, ledger, rc):
-    """IN, ANY, ALL, SOME of a set operation: SQL Server converts the output of the set operation to the compared type after
-the set operation, so a
-    branch output that converts is refused (R25: ``10 IN (SELECT '10' UNION SELECT '9')`` raised on PostgreSQL;
-    ``1 = ANY (SELECT '1' UNION ALL SELECT ' 1')`` gave two rows on Oracle XE 18c; a conversion inside each branch
-    changes INTERSECT and EXCEPT). ORDER BY with a row limit after the set operation is refused by
-    ``tsql_query.nested_setop_limit``. When every branch output has the compared type, only the subject takes the
+    """IN, ANY, ALL, SOME of a set operation: SQL Server converts the output of the set operation to the compared type
+    after the set operation, so a branch output that converts is refused (R25: ``10 IN (SELECT '10' UNION SELECT '9')``
+    raised on PostgreSQL; ``1 = ANY (SELECT '1' UNION ALL SELECT ' 1')`` gave two rows on Oracle XE 18c; a conversion
+    inside each branch changes INTERSECT and EXCEPT). ORDER BY with a row limit after the set operation is refused by
+    ``tsql_rows.nested_setop_limit``. When every branch output has the compared type, only the subject takes the
     in_query edge."""
     word = quantifier(parent)
     outputs = setop_outputs(query, rc)
     if not outputs:
-        if any(_star_query(leaf) for leaf, _ in _x().setop_leaves(_x().setop_edges(query), query)):
+        if any(_star_query(leaf) for leaf, _ in setop_leaves(setop_edges(query), query)):
             rc.refuse("R25", node=parent, detail=STAR_OUTPUT % word)
         return
     values = [v for v in outputs if not _is_null(v)]
@@ -1371,8 +1353,7 @@ def _compare(node, ledger, rc):
     the two; a D14 pair is a parent recipe of D14 (IS [NOT] DISTINCT FROM, which D14 does not write, is refused
     where the exact value differs: ``DISTINCT_D14``); a quantified side is an IN subquery edge. A SET item of UPDATE
     is an assignment (the conversion point)."""
-    x = _x()
-    if x.is_assignment(node) or isinstance(node.parent, exp.SetItem):
+    if is_assignment(node) or isinstance(node.parent, exp.SetItem):
         return
     a, b = node.this, node.expression
     for subject, side, slot in ((a, b, "expression"), (b, a, "this")):
@@ -1381,11 +1362,11 @@ def _compare(node, ledger, rc):
             _in_query(node, subject, query, ledger, rc, slot)
             return
     required = _precedence([a, b], rc)
-    if _d14_pair(a, b, rc):
-        from . import tsql_dates
-        grid = a if tsql_dates._grid_value(a, rc) else b
+    pair = _d14_pair(a, b, rc)
+    if pair is not None:
+        grid = pair[0]
         if isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ)):
-            if tsql_dates.dt_exact(grid.copy(), rc) is not None:
+            if dt_exact(grid.copy(), rc) is not None:
                 rc.refuse("R25", node=node, detail=DISTINCT_D14)
             return
         _owe(node, "this" if grid is a else "expression", 0, grid, "compare", required, "D14", ledger, rc)
@@ -1443,7 +1424,7 @@ def _items_apart(node, subject, items, rc):
     CAST(1.3 AS decimal(2,1))) is true), so the IN is the OR of its comparisons (rule E01) when the value or an item
     converts otherwise under the type of its own pair than under the type of the whole list. A NULL value (also a
     typed NULL, which the precedence leaves out) compares as NULL with every item: no split."""
-    if _is_null(subject) or _x().null_constant(subject):
+    if _is_null(subject) or null_constant(subject):
         return False
     common = _precedence([subject] + items, rc)
     types = [_precedence([subject, item], rc) for item in items]
@@ -1454,33 +1435,53 @@ def _items_apart(node, subject, items, rc):
     return any(_converts_apart(node, "expressions", item, "in_list", [t, common], rc) for item, t in zip(items, types))
 
 
-def _rewrite(node, new, ledger, rc):
-    """Rule E01: ``new`` takes the place of ``node``; the edges of ``node`` are decided by the new comparisons, and
-    the ledger records the rewrite as a parent recipe that E01 discharged."""
-    edge = ledger.record(Edge(node, "rewrite", 0, node, "compare"))
+def _mark_rewritten(node, context, ledger, rc):
+    """Rule E01 decides the edges of ``node`` by the comparisons that it writes: the ledger records the rewrite as a
+    parent recipe that E01 discharged."""
+    edge = ledger.record(Edge(node, "rewrite", 0, node, context))
     ledger.decide(edge, "parent", obligation=EDGE_RULE)
     edge.discharged = EDGE_RULE
-    slot = node.meta_get("tsql_slot")
-    node.replace(new)
-    if slot is not None:
-        new.meta["tsql_slot"] = slot
     rc.applied(EDGE_RULE)
+
+
+def _rewrite(node, new, ledger, rc):
+    """Rule E01: ``new`` takes the place of ``node`` (``_mark_rewritten``)."""
+    _mark_rewritten(node, "compare", ledger, rc)
+    node.replace(keep_slot(node, new))
+
+
+def _d14_reads(bound, rc):
+    """True for the other bound of a BETWEEN with a D14 pair that needs no conversion before D14: a date value, a text
+    literal (L01 converts it) or NULL."""
+    return str_literal(bound) or is_untyped_null(bound) or kind(source_type(bound, rc)) == "date"
+
+
+def _zones_apart(parts, rc):
+    """True when the BETWEEN of the date values ``parts`` holds a datetimeoffset and a value without a zone that D14
+    does not read at +00:00 (a date or a datetime2): the target would read it in the time zone of the session."""
+    zoned = [part for part in parts if kind_of(part, rc)[0] == "datetimeoffset"]
+    return bool(zoned) and any(kind(source_type(part, rc)) == "date" and _d14_pair(part, zoned[0], rc) is None
+                               for part in parts if kind_of(part, rc)[0] != "datetimeoffset")
 
 
 def _between(node, ledger, rc):
     """BETWEEN: the two comparisons ``x >= low`` and ``x <= high`` (context "between"), each with its own type of
     highest precedence. When x converts in two ways, the BETWEEN is the two comparisons (rule E01); a D14 pair is a
-    parent recipe of D14 (it writes both comparisons)."""
+    parent recipe of D14 (it writes both comparisons), but next to a bound that D14 does not read
+    (``_d14_reads``, ``_zones_apart``) it is the two comparisons too."""
     value, low, high = node.this, node.args.get("low"), node.args.get("high")
     if value is None or low is None or high is None:
         return
-    if _d14_pair(value, low, rc) or _d14_pair(value, high, rc):
+    others = [bound for bound in (low, high) if _d14_pair(value, bound, rc) is None]
+    apart = len(others) == 1 and not _d14_reads(others[0], rc)
+    apart = apart or len(others) < 2 and _zones_apart([value, low, high], rc)
+    if len(others) < 2 and not apart:
         _owe(node, "this", 0, value, "between", None, "D14", ledger, rc)
         return
     first, second = _precedence([value, low], rc), _precedence([value, high], rc)
     if (first is None or second is None) and _unknown_mix(node, [value, low, high], rc):
         return
-    if _converts_apart(node, "this", value, "between", [first, second], rc):
+    if apart or _converts_apart(node, "this", value, "between", [first, second], rc):
         if _volatile(value, rc):
             _refuse_copy(node, "BETWEEN", rc)
             return
@@ -1497,7 +1498,7 @@ def _between(node, ledger, rc):
 
 def _results(node, ledger, rc, context, values, slot):
     """The results ``values`` of ``node`` (CASE, IIF, CHOOSE, COALESCE, GREATEST, LEAST) have its type of highest
-    precedence (``tsql_expr._precedence_type``, the type that ``sql_type`` gives the node)."""
+    precedence (``tsql_types._precedence_type``, the type that ``sql_type`` gives the node)."""
     values = [v for v in values if v is not None]
     if not values:
         return None
@@ -1530,10 +1531,7 @@ def _case(node, ledger, rc):
                 comparison = made_compare(exp.EQ, subject if k == 0 else subject.copy(), branch.this, rc)
                 branch.set("this", comparison)
                 comparisons.append(comparison)
-            edge = ledger.record(Edge(node, "rewrite", 0, node, "case_compare"))
-            ledger.decide(edge, "parent", obligation=EDGE_RULE)
-            edge.discharged = EDGE_RULE
-            rc.applied(EDGE_RULE)
+            _mark_rewritten(node, "case_compare", ledger, rc)
             for comparison in comparisons:
                 _compare(comparison, ledger, rc)
         else:
@@ -1562,26 +1560,53 @@ def _coalesce(node, ledger, rc):
     if len(node.expressions) != 1:
         return
     first = node.this
-    if _bare_null(first):
+    if is_untyped_null(first):
         return
-    _settle([_edge(node, "expressions", 0, node.expressions[0], "first", source_type(first, rc), rc)], ledger, rc,
-            group=[first])
+    _null_operand(first, node.expressions[0], "first", ledger, rc)
+    _settle([_edge(node, "expressions", 0, node.expressions[0], "first", _first_type(first, node.expressions[0], rc),
+                   rc)], ledger, rc, group=[first])
 
 
-def _bare_null(node):
-    """True for the NULL literal of the user's text (also in parentheses), not a typed NULL (a NULL variable that
-    V01 typed, ``CAST(NULL AS t)``)."""
-    while isinstance(node, exp.Paren):
-        node = node.this
-    return isinstance(node, exp.Null) and not node.meta_get("tsql_type")
+def _first_type(first, second, rc):
+    """The type that ISNULL, LAG and LEAD convert ``second`` to: the type of ``first``. A text ``first`` that can be
+    longer than its declared length (``result_text_width``) gives the length that holds ``second`` within that
+    width; a longer ``second`` than a length that is not measured is refused."""
+    dtype = source_type(first, rc)
+    length = text_length(dtype) if kind(dtype) == "text" else None
+    if not isinstance(length, int):
+        return dtype
+    width = result_text_width(first)
+    if str_literal(second) or kind(source_type(second, rc)) == "text":
+        size = value_size(second)
+    else:
+        size = len(_num_text(second) or "") or LIKE_LENGTH
+    size = min(size, width) if isinstance(size, int) else width
+    if size > 1 and size > result_text_width(first, least=True):
+        rc.refuse("R25", node=second, detail=WIDTH_DETAIL % _what(source_type(second, rc)))
+        return dtype
+    if width <= length:
+        return dtype
+    return build_type(("nvarchar(%d)" if dtype.this in UNICODE_TYPES else "varchar(%d)") % max(length, size))
+
+
+NUMBER_RANK = {"int": 1, "decimal": 2, "money": 2, "float": 3}
+
+
+def _nullif_promotes(a, b, rc):
+    """True when NULLIF(a, b) of PostgreSQL has the number type of ``b``: PostgreSQL returns the first operand of the
+    comparison, which it promotes when the two number families have no common operator (NULLIF(1, 2.2) is numeric)."""
+    if not rc.postgres:
+        return False
+    ranks = [NUMBER_RANK.get(kind(source_type(value, rc)), 0) for value in (a, b)]
+    return 0 < ranks[0] < ranks[1]
 
 
 def _nullif(node, ledger, rc):
     """NULLIF(a, b): SQL Server compares a and b in their type of highest precedence and returns a with its own type
-    and value (context "nullif"). When b converts, b gets the child recipe; when a converts (or a and b are a D14
-    pair), NULLIF is ``CASE WHEN a = b THEN NULL ELSE a END`` (rule E01), whose comparison converts a copy of a and
-    whose result keeps a."""
-    x = _x()
+    and value (context "nullif"). When b converts, b gets the child recipe; when a converts, a and b are a D14 pair,
+    or PostgreSQL would give the NULLIF the higher number type of b (``_nullif_promotes``), NULLIF is
+    ``CASE WHEN a = b THEN NULL ELSE a END`` (rule E01), whose comparison converts a copy of a and whose result keeps
+    a."""
     a, b = node.this, node.expression
     if a is None or b is None:
         return
@@ -1589,17 +1614,17 @@ def _nullif(node, ledger, rc):
     if required is None and _unknown_mix(node, [a, b], rc):
         return
     probe = plan(Edge(node, "this", 0, a, "nullif", source=source_type(a, rc), required=required, shape=shape_of(a)), rc)
-    if probe[0] == "identity" and not _d14_pair(a, b, rc):
+    if probe[0] == "identity" and not _d14_pair(a, b, rc) and not _nullif_promotes(a, b, rc):
         _settle([_edge(node, "expression", 0, b, "nullif", required, rc)], ledger, rc, group=[a])
         return
     if _volatile(a, rc):
         _refuse_copy(node, "NULLIF", rc)
         return
     comparison = made_compare(exp.EQ, a.copy(), b, rc)
-    new = x.case([(comparison, exp.Null())], a)
-    dtype = x.sql_type(a)
+    new = case([(comparison, exp.Null())], a)
+    dtype = sql_type(a)
     if dtype is not None:
-        x.set_type(new, dtype.copy())
+        set_type(new, dtype.copy())
     _rewrite(node, new, ledger, rc)
     _compare(comparison, ledger, rc)
 
@@ -1608,42 +1633,41 @@ def _greatest(node, ledger, rc):
     _results(node, ledger, rc, "result", [node.this] + list(node.expressions or ()), "expressions")
 
 
-def _choose(node):
-    """True for CHOOSE(i, a, b, ..): its values are results that L01 converts as the results of CASE."""
-    return isinstance(node, exp.Anonymous) and (node.name or "").upper() == "CHOOSE" and len(node.expressions) >= 2
-
-
 def _anonymous(node, ledger, rc):
     """CHOOSE(i, a, b, ..): the values a, b, .. are the results (its type is their type of highest precedence, which
     X27 gives the CASE it writes). Another function keeps the rule of that function."""
-    x = _x()
-    if (node.name or "").upper() != "CHOOSE" or len(node.expressions) < 2:
+    if not is_choose(node):
         return
     required = _results(node, ledger, rc, "result", list(node.expressions[1:]), "values")
     if required is not None and not node.meta_get("tsql_type"):
-        x.set_type(node, required.copy())
+        set_type(node, required.copy())
 
 
 LAG_TEXT_DETAIL = ("a text default of %s converted to %s on Oracle: SQL Server converts the default on every row, "
                    "and the text parse of the date type on every row of the window does not finish within the "
                    "statement limit on Oracle (measured on XE: 30 s for one row)")
+LAG_LOB_DETAIL = ("a varchar(max) or nvarchar(max) default of %s converted to %s: Oracle has no window function of a "
+                  "CLOB; CAST the default and the first value to varchar(4000)")
 
 
 def _lag(node, ledger, rc):
     """LAG / LEAD(x, k, default): the default has the type of x (context "first"; a typed NULL x keeps its type:
     LAG(CAST(NULL AS int), 1, N'abc') converts the default to int). On Oracle a text default that is no literal into
-    a date or time type is refused (``LAG_TEXT_DETAIL``)."""
-    x = _x()
+    a date or time type is refused (``LAG_TEXT_DETAIL``), and so is a max text as the default of a longer text than
+    Oracle holds outside a CLOB."""
     default = node.args.get("default")
-    if default is None or _bare_null(node.this):
+    if default is None or is_untyped_null(node.this):
         return
     required = source_type(node.this, rc)
-    if rc.oracle and required is not None and x.kind(required) in ("date", "time") and not x.str_literal(default) \
-            and x.kind(source_type(default, rc)) == "text":
+    if rc.oracle and required is not None and kind(required) in ("date", "time") and not str_literal(default) \
+            and kind(source_type(default, rc)) == "text":
         rc.refuse("R25", node=node, detail=LAG_TEXT_DETAIL % (type(node).__name__.upper(), _what(required)))
         return
-    _settle([_edge(node, "default", 0, default, "first", source_type(node.this, rc), rc)], ledger, rc,
-            group=[node.this])
+    required = _first_type(node.this, default, rc)
+    if rc.oracle and tsql_convert.long_varchar(required) and text_length(source_type(default, rc)) == "max":
+        rc.refuse("R25", node=node, detail=LAG_LOB_DETAIL % (type(node).__name__.upper(), _what(required)))
+        return
+    _settle([_edge(node, "default", 0, default, "first", required, rc)], ledger, rc, group=[node.this])
 
 
 def _arithmetic(node, ledger, rc):
@@ -1652,19 +1676,20 @@ def _arithmetic(node, ledger, rc):
     (a boolean there) gets the child recipe to the number type (X16 before); the number families compute as SQL
     Server (the operator rules X01, X02, X05 own the result types), and so does an operand of unknown type: no edge
     is recorded for it."""
-    x = _x()
     sides = (node.this, node.expression)
+    _null_operand(sides[0], sides[1], "arithmetic", ledger, rc)
+    _null_operand(sides[1], sides[0], "arithmetic", ledger, rc)
     types = [source_type(s, rc) for s in sides]
-    kinds = [x._kind_from(s, t) for s, t in zip(sides, types)]
+    kinds = [_kind_from(s, t) for s, t in zip(sides, types)]
     for text_index, number_index, slot in ((0, 1, "this"), (1, 0, "expression")):
-        if kinds[text_index] == "text" and not x.made(sides[text_index]) and kinds[number_index] in NUMBER_KINDS \
+        if kinds[text_index] == "text" and not made(sides[text_index]) and kinds[number_index] in NUMBER_KINDS \
                 and types[number_index] is not None:
             _owe(node, slot, 0, sides[text_index], "arithmetic", types[number_index], "X14", ledger, rc)
             return
     if not rc.postgres or "bit" not in kinds:
         return
     required = _precedence(list(sides), rc)
-    if required is None or x.kind(required) not in NUMBER_KINDS:
+    if required is None or kind(required) not in NUMBER_KINDS:
         return
     _settle([_edge(node, slot, 0, side, "arithmetic", required, rc) for side, slot, k in
              zip(sides, ("this", "expression"), kinds) if k == "bit"
@@ -1674,13 +1699,12 @@ def _arithmetic(node, ledger, rc):
 def _like(node, ledger, rc):
     """LIKE: SQL Server compares the text of a value of another family (a number, a date: its SQL Server text, which
     the D23 and X09 rules write); context "like", to varchar(60) (nvarchar when the other side is Unicode)."""
-    x = _x()
     sides = [(node.this, "this"), (node.expression, "expression")]
-    unicode = any(isinstance(s, exp.National) or (x.sql_type(s) is not None and x.sql_type(s).this in
-                                                  x.UNICODE_TYPES) for s, _ in sides)
-    required = x.build_type(("nvarchar(%d)" if unicode else "varchar(%d)") % LIKE_LENGTH)
+    unicode = any(isinstance(s, exp.National) or (sql_type(s) is not None and sql_type(s).this in
+                                                  UNICODE_TYPES) for s, _ in sides)
+    required = build_type(("nvarchar(%d)" if unicode else "varchar(%d)") % LIKE_LENGTH)
     edges = [_edge(node, slot, 0, side, "like", required, rc) for side, slot in sides
-             if side is not None and x.kind_of(side) not in ("text", None, "null")]
+             if side is not None and tsql_types.kind_of(side) not in ("text", None, "null")]
     _settle(edges, ledger, rc)
 
 
@@ -1693,56 +1717,21 @@ HANDLERS = {
 }
 
 
-def _slot(slot, context):
-    return Slot(slot, context, lambda parent, rc, s=slot: [])
-
-
-SIGNATURES = {
-    exp.EQ: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.NEQ: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.GT: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.GTE: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.LT: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.LTE: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.NullSafeEQ: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.NullSafeNEQ: (_slot("this", "compare"), _slot("expression", "compare")),
-    exp.In: (_slot("this", "in_list"), _slot("expressions", "in_list"), _slot("query", "in_query")),
-    exp.Between: (_slot("this", "between"), _slot("low", "between"), _slot("high", "between")),
-    exp.Case: (_slot("subject", "case_compare"), _slot("when", "case_compare"), _slot("then", "result")),
-    exp.If: (_slot("then", "result"),),
-    exp.Coalesce: (_slot("expressions", "result"), _slot("expressions", "first")),
-    exp.Nullif: (_slot("this", "nullif"), _slot("expression", "nullif")),
-    exp.Greatest: (_slot("expressions", "result"),),
-    exp.Least: (_slot("expressions", "result"),),
-    exp.Anonymous: (_slot("values", "result"),),
-    exp.Lag: (_slot("default", "first"),),
-    exp.Lead: (_slot("default", "first"),),
-    exp.Add: (_slot("this", "arithmetic"), _slot("expression", "arithmetic")),
-    exp.Sub: (_slot("this", "arithmetic"), _slot("expression", "arithmetic")),
-    exp.Mul: (_slot("this", "arithmetic"), _slot("expression", "arithmetic")),
-    exp.Div: (_slot("this", "arithmetic"), _slot("expression", "arithmetic")),
-    exp.Mod: (_slot("this", "arithmetic"), _slot("expression", "arithmetic")),
-    exp.Like: (_slot("this", "like"), _slot("expression", "like")),
-    exp.ILike: (_slot("this", "like"), _slot("expression", "like")),
-    exp.SetOperation: (_slot("column", "edge"),),
-    exp.Values: (_slot("column", "values"),),
-}
-
 TRANSPARENT = frozenset({
-    exp.Abs, exp.All, exp.And, exp.Any, exp.ApproxDistinct, exp.Ascii, exp.Atan2, exp.Avg, exp.BitwiseAnd,
-    exp.BitwiseLeftShift, exp.BitwiseNot, exp.BitwiseOr, exp.BitwiseRightShift, exp.BitwiseXor, exp.Cast, exp.Ceil,
-    exp.Chr, exp.Collate, exp.Concat, exp.ConcatWs, exp.Convert, exp.Cot, exp.Count, exp.CumeDist, exp.CurrentSchema,
-    exp.CurrentTimestamp, exp.CurrentTimestampLTZ, exp.CurrentUser, exp.Date, exp.DateAdd, exp.DateDiff,
-    exp.DateFromParts, exp.Day, exp.Degrees, exp.DenseRank, exp.Dot, exp.DPipe, exp.Escape, exp.Exists, exp.Exp,
-    exp.Extract, exp.FirstValue, exp.Floor, exp.GroupConcat, exp.Grouping, exp.GroupingId, exp.Is, exp.LastDay,
-    exp.LastValue, exp.Left, exp.Length, exp.Ln, exp.Log, exp.Lower, exp.Max, exp.Min, exp.Month, exp.Neg,
-    exp.NextValueFor, exp.Not, exp.Ntile, exp.NumberToStr, exp.ObjectId, exp.OpenJSON, exp.Or, exp.Paren,
-    exp.PercentRank, exp.PercentileCont, exp.PercentileDisc, exp.Pi, exp.Pow, exp.Radians, exp.Rand, exp.Rank,
-    exp.Repeat, exp.Replace, exp.Reverse, exp.Right, exp.Round, exp.RowNumber, exp.Sign, exp.Sin, exp.Soundex,
-    exp.Space, exp.Sqrt, exp.Stddev, exp.StrPosition, exp.Stuff, exp.Substring, exp.Sum, exp.Time,
+    exp.Abs, exp.Acos, exp.All, exp.And, exp.Any, exp.ApproxDistinct, exp.Ascii, exp.Asin, exp.Atan, exp.Atan2, exp.Avg,
+    exp.BitwiseAnd, exp.BitwiseLeftShift, exp.BitwiseNot, exp.BitwiseOr, exp.BitwiseRightShift, exp.BitwiseXor,
+    exp.Cast, exp.Ceil, exp.Chr, exp.Collate, exp.Concat, exp.ConcatWs, exp.Convert, exp.Cos, exp.Cot, exp.Count,
+    exp.CumeDist, exp.CurrentSchema, exp.CurrentTimestamp, exp.CurrentTimestampLTZ, exp.CurrentUser, exp.Date,
+    exp.DateAdd, exp.DateDiff, exp.DateFromParts, exp.Day, exp.Degrees, exp.DenseRank, exp.Dot, exp.DPipe, exp.Escape,
+    exp.Exists, exp.Exp, exp.Extract, exp.FirstValue, exp.Floor, exp.GroupConcat, exp.Grouping, exp.GroupingId, exp.Is,
+    exp.JSONExtractScalar, exp.LastDay, exp.LastValue, exp.Left, exp.Length, exp.Ln, exp.Log, exp.Lower, exp.Max,
+    exp.Min, exp.Month, exp.Neg, exp.NextValueFor, exp.Not, exp.Ntile, exp.NumberToStr, exp.ObjectId, exp.OpenJSON,
+    exp.Or, exp.Paren, exp.PercentRank, exp.PercentileCont, exp.PercentileDisc, exp.Pi, exp.Pow, exp.Radians, exp.Rand,
+    exp.Rank, exp.Repeat, exp.Replace, exp.Reverse, exp.Right, exp.Round, exp.RowNumber, exp.SHA2, exp.Sign, exp.Sin,
+    exp.Soundex, exp.Space, exp.Sqrt, exp.Stddev, exp.StrPosition, exp.Stuff, exp.Substring, exp.Sum, exp.Tan, exp.Time,
     exp.TimeFromParts, exp.TimeStrToTime, exp.TimeToStr, exp.Timestamp, exp.TimestampFromParts, exp.TimestampTrunc,
-    exp.Translate, exp.Trim, exp.TryCast, exp.TsOrDsToDate, exp.Unicode, exp.Upper, exp.Uuid, exp.Year,
-    exp.AtTimeZone, exp.Xor, exp.Distinct,
+    exp.Translate, exp.Trim, exp.TryCast, exp.TsOrDsToDate, exp.Unicode, exp.Upper, exp.Uuid, exp.Year, exp.AtTimeZone,
+    exp.Xor, exp.Distinct,
 })
 
 
@@ -1752,83 +1741,57 @@ def _operator(node):
 
 
 def _fail_closed(node, rc):
-    """A node class with no signature (not ``TRANSPARENT``) whose typed children are in different type families is
+    """A node class with no handler (not ``TRANSPARENT``) whose typed children are in different type families is
     refused (R25): its implicit conversions are not known."""
-    x = _x()
     kinds = set()
     for child in node.iter_expressions():
         if isinstance(child, (exp.DataType, exp.Identifier, exp.Var)) or _is_null(child):
             continue
-        found = x.kind_of(child)
+        found = tsql_types.kind_of(child)
         if found not in (None, "null"):
             kinds.add(found)
     if len(kinds) > 1:
-        rc.refuse("R25", node=node, detail=UNKNOWN_NODE % (type(node).__name__, ", ".join(sorted(kinds))))
+        rc.refuse("R25", node=node, detail=UNKNOWN_NODE % (source_name(node), ", ".join(sorted(kinds))))
 
 
-def union_lossy(vtype, union):
-    """True when SQL Server's conversion of a value of the type ``vtype`` to the union type ``union`` of a set
-    operation (or of several VALUES rows) can change the value inside one family (the edge selection of X29 and the
-    union cast of the conversion point, ``tsql_expr.union_lossy``): a decimal with more scale or more integral digits
-    than the union decimal (the 38-digit limit lowers the scale: 1.11 of decimal(38,2) is 1.1 in decimal(38,1); a
-    money value is decimal(19,4) there), a decimal or float into money with more than 4 decimals, a datetime or
-    smalldatetime into datetime2 or datetimeoffset (the 1/300 s tick), a datetime2, datetimeoffset or time with more
-    fraction digits."""
-    x = _x()
-    if vtype is None or union is None:
-        return False
-    vk, uk = x.kind(vtype), x.kind(union)
-    if uk == "decimal" and vk in ("decimal", "money"):
-        pv, pu = x.ps_of(vtype), x.ps_of(union)
-        return pv is not None and pu is not None and (pv[1] > pu[1] or pv[0] - pv[1] > pu[0] - pu[1])
-    if uk == "money" and vk in ("decimal", "float"):
-        pv = x.ps_of(vtype) if vk == "decimal" else None
-        return vk == "float" or pv is None or pv[1] > 4
-    if uk in DATE_KINDS and vk == uk:
-        fine = (T.DATETIME2, T.TIMESTAMPTZ, T.TIME)
-        if union.this in fine and vtype.this in GRID_TYPES:
-            return True
-        return union.this in fine and vtype.this == union.this and _fraction(vtype) > _fraction(union)
-    return False
-
-
-def _set_plan(value, vtype, union, rc):
+def _set_plan(value, vtype, union, context, rc):
     """The decision of a set-operation operand or a VALUES row ``value`` (its type ``vtype``) in the column of the
     union type ``union`` (the edge selection of X29 before; contexts "edge" and "values"): "child" for a value that
     SQL Server converts with a change (``changes``: a decimal scale or integral part, money, the datetime grid, a
     date range of datetime or smalldatetime), a text literal of a number, date or time union, a bit of a
     number union on PostgreSQL, a char value of a varchar union on PostgreSQL (X11 pads it), a value of a char or
-    nchar union of another type on Oracle (SQL Server pads every row), on PostgreSQL an exact number with fewer
-    decimals than a decimal or money union (``_short_scale``), and a value of another family; "literal" for a text
+    nchar union of another type (SQL Server pads every row), on PostgreSQL an exact number with fewer
+    decimals than a decimal or money union (``_short_scale``), an integer that a money union does not hold
+    (``changes``), and a value of another family; "literal" for a text
     literal of a uniqueidentifier union; "child" for a text value of a bit union (SQL Server converts it to bit);
     the value of a variable whose declared type is not text (the text of a time value on Oracle) is no literal here;
-    "identity" else."""
-    x = _x()
-    if x.made(value) or _is_null(value) or union is None:
+    "null" for a typed NULL of another family (``_null_apart``); "identity" else."""
+    if union is not None and _is_null(value) and _null_apart(vtype, union, rc):
+        return "null"
+    if made(value) or _is_null(value) or union is None:
         return "identity"
-    ku, kv = x.kind(union), x.kind(vtype)
-    literal = x.str_literal(value) and not (value.meta_get("tsql_v01_value") and kv not in (None, "text"))
+    ku, kv = kind(union), kind(vtype)
+    literal = str_literal(value) and not (value.meta_get("tsql_v01_value") and kv not in (None, "text"))
     if ku == "uuid":
         if literal:
             return "literal"
         return "child" if kv not in (None, "uuid") else "identity"
     if ku == "text":
-        if rc.postgres and union.this not in (T.CHAR, T.NCHAR):
-            if not literal and vtype is not None and vtype.this in (T.CHAR, T.NCHAR) \
-                    and isinstance(x.text_length(vtype), int):
+        if union.this in (T.CHAR, T.NCHAR):
+            if vtype is not None and not _same_type(vtype, union):
                 return "child"
-        elif rc.oracle and union.this in (T.CHAR, T.NCHAR):
-            if vtype is not None and not x._same_type(vtype, union):
-                return "child"
+        elif rc.postgres and not literal and vtype is not None and vtype.this in (T.CHAR, T.NCHAR) \
+                and isinstance(text_length(vtype), int):
+            return "child"
         return "child" if kv not in (None, "text") and not literal else "identity"
     if ku == "bit":
         return "child" if kv == "text" else "identity"
     if ku not in ("decimal", "money", "int", "float", "date", "time"):
         return "identity"
-    if rc.postgres and ku in x.NUMBER_UNION_KINDS and kv == "bit":
+    if rc.postgres and ku in NUMBER_KINDS and kv == "bit":
         return "child"
     if literal:
-        return "child" if ku in x.UNION_CAST_KINDS else "identity"
+        return "child" if ku in UNION_CAST_KINDS else "identity"
     if vtype is None:
         return "identity"
     if ku == kv == "date" and union.this in GRID_TYPES and vtype.this not in GRID_TYPES:
@@ -1839,6 +1802,8 @@ def _set_plan(value, vtype, union, rc):
         return "child"
     if ku in ("decimal", "money") and kv in ("int", "decimal", "money") and _short_scale(value, vtype, union, rc):
         return "child"
+    if ku == "money" and kv == "int" and changes(value, vtype, union, context, rc):
+        return "child"
     if kv == ku or (ku in NUMBER_KINDS and kv in NUMBER_KINDS + ("bit",)):
         return "identity"
     return "child"
@@ -1846,63 +1811,62 @@ def _set_plan(value, vtype, union, rc):
 
 def _raises_folded(value, union, shape, rc):
     """True for a literal set-operation operand or VALUES row that SQL Server cannot convert to the union type
-    ``union`` (``fold_literal`` refuses it): it raises when the target reads its row (``fold_raise``, decision k)."""
-    if shape != "literal" or _x().kind(union) not in ("int", "decimal", "money", "text"):
+    ``union`` (``fold_literal`` refuses it): it raises when the target reads its row (``fold_raise``)."""
+    if shape != "literal" or kind(union) not in ("int", "decimal", "money", "text"):
         return False
     folded = fold_literal(value, union, rc)
     return folded is not None and folded[0] == "refuse"
 
 
 def _set_edges(root, ledger, rc):
-    """The operands of the set operations and the rows of the VALUES lists of ``root`` (``tsql_expr._union_rows``:
+    """The operands of the set operations and the rows of the VALUES lists of ``root`` (``tsql_setops._union_rows``:
     the union types of ``set_operation_types``): the checks of X29 first (``check_set_operation``; NEXT VALUE
     FOR in a VALUES list of a derived table), then each value is an edge of its column (``_set_plan``), decided by
     the table."""
-    x = _x()
-    for query, typed in x._union_rows(root, rc):
+    for query, typed in _union_rows(root, rc):
         if isinstance(query, exp.Values):
-            found = x._sequence_in(typed.rows)
+            found = _sequence_in(typed.rows)
             if found is not None:
-                rc.refuse("R25", node=found, detail=x.SEQUENCE_DERIVED_DETAIL % x._sequence_name(found))
+                rc.refuse("R25", node=found, detail=SEQUENCE_DERIVED_DETAIL % _sequence_name(found))
             context = "values"
         else:
-            x.check_set_operation(typed, rc)
+            check_set_operation(typed, rc)
             context = "edge"
         for index, union in enumerate(typed.types):
             column = [row[index] for row in typed.rows]
+            if union is None and _unknown_mix(query, column, rc):
+                continue
             form = pg_bit_form(column, rc)
             _set_column(query, typed, index, union, context, form, ledger, rc)
-            pg_bit_settle(column, form, rc, wrap=x._wrap_value)
+            pg_bit_settle(column, form, rc, wrap=_wrap_value)
 
 
 def _recursive_bits(root, rc):
-    """The bit form of each column of the body of a recursive CTE on PostgreSQL: SQL Server requires the same types of its
-anchor and recursive members, so the body has no union
-    edges (``tsql_expr._union_rows``), but a bit variable of one member is an integer there and a bit column of
-    another a boolean ("UNION types integer and boolean cannot be matched"): the column takes the form of
-    ``pg_bit_form`` (``pg_bit_settle``)."""
+    """The bit form of each column of the body of a recursive CTE on PostgreSQL: SQL Server requires the same types of
+    its anchor and recursive members, so the body has no union edges (``tsql_setops._union_rows``), but a bit variable
+    of one member is an integer there and a bit column of another a boolean ("UNION types integer and boolean cannot be
+    matched"): the column takes the form of ``pg_bit_form`` (``pg_bit_settle``)."""
     if not rc.postgres:
         return
-    x = _x()
     for query in root.find_all(exp.SetOperation):
-        if not x._recursive_body(query) or x._setop_inner(query):
+        if not _recursive_body(query) or _setop_inner(query):
             continue
-        leaves = x._branches(query, False)
-        if not leaves or any(x._star(i) for leaf in leaves for i in leaf.expressions) \
+        leaves = _branches(query, False)
+        if not leaves or any(is_star(i) for leaf in leaves for i in leaf.expressions) \
                 or any(len(leaf.expressions) != len(leaves[0].expressions) for leaf in leaves):
             continue
         for index in range(len(leaves[0].expressions)):
             column = [leaf.expressions[index].unalias() for leaf in leaves]
-            pg_bit_settle(column, pg_bit_form(column, rc), rc, wrap=x._wrap_value)
+            pg_bit_settle(column, pg_bit_form(column, rc), rc, wrap=_wrap_value)
 
 
 def _set_column(query, typed, index, union, context, form, ledger, rc):
     """The edges of the column ``index`` of a set operation or a VALUES list (``_set_edges``)."""
-    x = _x()
+    first_nulls = null_pairs(typed, index) if rc.postgres else ()
     for row_number, row in enumerate(typed.rows):
         value = row[index]
         vtype = typed.vtypes.get(id(value))
-        decision = _set_plan(value, vtype, union, rc)
+        decision = "null" if id(value) in first_nulls else _set_plan(value, vtype, union, context, rc)
         edge = Edge(query, "column%d" % index, row_number, value, context, source=vtype, required=union,
                     shape=shape_of(value))
         if decision == "child" and context in LAZY_CONTEXTS and _raises_folded(value, union, edge.shape, rc):
@@ -1910,36 +1874,26 @@ def _set_column(query, typed, index, union, context, form, ledger, rc):
             _apply(edge, ledger, rc, form=form)
             continue
         if decision == "identity":
-            if vtype is None and not _is_null(value) and not x.made(value) and not value.meta_get("tsql_raw") \
+            if vtype is None and not _is_null(value) and not made(value) and not value.meta_get("tsql_raw") \
                     and _typed_statement(rc):
                 ledger.decide(ledger.record(edge), "refuse", reason=UNKNOWN_CHILD % (
-                    value.sql(dialect="tsql")[:60], context, type(query).__name__))
-                _apply(edge, ledger, rc, wrap=x._wrap_value, form=form)
+                    value.sql(dialect="tsql")[:60], source_name(query)))
+                _apply(edge, ledger, rc, wrap=_wrap_value, form=form)
                 continue
             ledger.decide(ledger.record(edge), "identity", reason=None if vtype is not None else "unknown")
             continue
-        if decision == "literal":
-            ledger.decide(ledger.record(edge), "literal", reason="X24")
+        if decision == "null" and vtype is not None:
+            decision, entry, reason = _plan_null(edge, rc)
+            ledger.decide(ledger.record(edge), decision, entry=entry, reason=reason)
             _apply(edge, ledger, rc, form=form)
             continue
-        if vtype is None:
-            entry = None
-            ledger.decide(ledger.record(edge), "child")
-        else:
-            entry = lookup(vtype, union, context, edge.shape, rc)
-            if _dto_mix(vtype, union) and not x.str_literal(value):
-                ledger.decide(ledger.record(edge), "refuse",
-                              reason=DTO_DETAIL % (_what(vtype), _what(union), context))
-            elif entry is None:
-                ledger.decide(ledger.record(edge), "refuse", reason=NOT_CERTIFIED % (
-                    _what(vtype), _what(union), context, rc.target, rc.mode))
-            elif entry.recipe == tsql_convert.RECIPE_REFUSE:
-                ledger.decide(ledger.record(edge), "refuse", entry=entry, reason=REFUSED % (
-                    _what(vtype), _what(union), context,
-                    entry.validation or "the conversion table refuses it"))
-            else:
-                ledger.decide(ledger.record(edge), "child", entry=entry)
-        _apply(edge, ledger, rc, wrap=x._wrap_value, form=form)
+        if decision in ("literal", "null"):
+            ledger.decide(ledger.record(edge), "literal", reason="X24" if decision == "literal" else "null")
+            _apply(edge, ledger, rc, form=form)
+            continue
+        decision, entry, reason = certify(edge, rc) if vtype is not None else ("child", None, None)
+        ledger.decide(ledger.record(edge), decision, entry=entry, reason=reason)
+        _apply(edge, ledger, rc, wrap=_wrap_value, form=form)
 
 
 def elaborate(root, rc):
@@ -1948,12 +1902,11 @@ def elaborate(root, rc):
     ledger = rc.data[LEDGER_KEY] = Ledger()
     if root is None or not isinstance(root, exp.Expression):
         return
-    x = _x()
     with tsql_owner.owner_scope("edges"):
         for node in reversed(list(root.dfs())):
             if node is not root and node.parent is None:
                 continue
-            if x.made(node):
+            if made(node):
                 continue
             handler = HANDLERS.get(type(node))
             if handler is not None:
@@ -1976,11 +1929,10 @@ def _cast_sources(root, rc):
     owner decides the cast by the type that SQL Server converts from, also after a rule lowered the value (on Oracle
     a time value is a text: ``CAST(CASE WHEN .. THEN CAST(t AS time(3)) END AS date)`` is Msg 529 on SQL Server, not
     the text to date conversion)."""
-    x = _x()
     for node in root.find_all(exp.Cast, exp.Convert):
-        if x.made(node) or node.meta_get(SOURCE_TYPE_KEY) is not None:
+        if made(node) or node.meta_get(SOURCE_TYPE_KEY) is not None:
             continue
-        value = x.cast_parts(node)[0]
+        value = cast_parts(node)[0]
         dtype = source_type(value, rc) if value is not None else None
         if dtype is not None:
             node.meta[SOURCE_TYPE_KEY] = dtype
@@ -1993,15 +1945,19 @@ def cast_source_type(node):
 
 def ledger_check(root, rc):
     """The final obligation check (see the module text): R25 internal when the edge pass did not run, when an edge
-    has no decision, or when a parent obligation was not discharged."""
+    has no decision, or when a parent obligation was not discharged; R25 for a text literal that the pass left to L01
+    (``L01_DUE``) and that is still a text."""
     ledger = ledger_of(rc)
     if ledger is None:
-        rc.refuse("R25", detail=LEDGER_DETAIL % "the edge pass did not run")
+        rc.refuse("R25", detail=LEDGER_DETAIL % "the implicit conversions were not read")
         return
     for edge in ledger.open_edges():
-        what = "the %s edge %s of %s" % (edge.context, edge.slot, type(edge.parent).__name__)
+        what = "the implicit conversion of %s in %s" % (edge.slot, source_name(edge.parent))
         if edge.decision is None:
             rc.refuse("R25", node=edge.parent, detail=LEDGER_DETAIL % (what + " has no decision"))
         else:
             rc.refuse("R25", node=edge.parent, detail=LEDGER_DETAIL % (
-                what + " needs rule %s, which did not discharge it" % edge.obligation))
+                what + " was left to a step that did not write it"))
+    for literal in root.find_all(exp.Literal, exp.National) if rc.enabled("L01") else ():
+        if literal.meta_get(L01_DUE) and kind(sql_type(literal)) in (None, "text"):
+            rc.refuse("R25", node=literal, detail=L01_LEFT % literal.sql(dialect="tsql")[:60])

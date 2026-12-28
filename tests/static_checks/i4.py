@@ -1,12 +1,10 @@
-"""Static checks of group i4 (no engine, no database).
+"""Static checks of the texts of a number and of the empty text: ROUND and STR of a float, a STR of 27 and more
+digits, ISNUMERIC, CHAR(0), and the W01 warning of a count that is 0. No engine, no database.
 """
 
 import re
 
-
-def _flat(sql):
-    text = " ".join((sql or "").split())
-    return re.sub(r"\s+\)", ")", re.sub(r"\(\s+", "(", text))
+from .helpers import flat, sql_of
 
 
 def _calls_on_number(sql, name):
@@ -23,7 +21,7 @@ def oracle_float_round(env):
     non-literal digit count and flag, and in an INSERT. ROUND of a decimal and the STR ladder (SQL Server STR
     rounds the 17-digit decimal: STR(4.45E0 * 0.3E0, 10, 2) is 1.34) keep the native ROUND."""
     from sqlglot import exp
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_numbers
     forms = (("SELECT ROUND(4.45E0 * 0.3E0, 2) AS v", "read", ("ROUND",)),
              ("DECLARE @a float = 4.45, @b float = 0.3; SELECT ROUND(@a * @b, 2) AS v", "read", ("ROUND",)),
              ("SELECT ROUND(rating, 2) AS v FROM products", "read", ("ROUND",)),
@@ -33,22 +31,23 @@ def oracle_float_round(env):
              ("INSERT INTO w_edge (id, e_flt) VALUES (932, ROUND(4.45E0 * 0.3E0, 2))", "write", ("ROUND",)))
     for text, mode, names in forms:
         result = env.translate(text, "oracle", mode=mode)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         env.check("oracle: %s rounds the binary value (every %s reads a NUMBER)" % (text, "/".join(names)),
                   result.ok and "POWER(2D," in sql and "TO_BINARY_DOUBLE(" in sql
                   and all(_calls_on_number(sql, name) for name in names), result.refusal or sql[:400])
     result = env.translate("SELECT ROUND(1.005, 2) AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result, tight=True) if result.ok else ""
     env.check("oracle: ROUND of a decimal stays ROUND(x, n)", result.ok and "ROUND(1.005, 2)" in sql
               and "POWER(2D," not in sql, result.refusal or sql[:300])
     result = env.translate("SELECT STR(4.45E0 * 0.3E0, 10, 2) AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result, tight=True) if result.ok else ""
     env.check("oracle: STR keeps ROUND of the BINARY_DOUBLE (the 17-digit decimal of SQL Server STR)",
               result.ok and "ROUND(TO_BINARY_DOUBLE(" in sql and "POWER(2D," not in sql, result.refusal or sql[:300])
-    sql = _flat(tsql_expr.exact_round_oracle(exp.column("x"), exp.column("n"), trunc=True).sql(dialect="oracle"))
+    sql = flat(tsql_numbers.exact_round_oracle(exp.column("x"), exp.column("n"), trunc=True).sql(dialect="oracle"),
+               tight=True)
     env.check("oracle: exact_round_oracle truncates with an expression scale in each branch",
               sql.count(", n)") == 3 and "ROUND(" not in sql and sql.count("TRUNC(") == 3, sql)
-    sql = _flat(tsql_expr.exact_round_oracle(exp.column("x"), 4).sql(dialect="oracle"))
+    sql = flat(tsql_numbers.exact_round_oracle(exp.column("x"), 4).sql(dialect="oracle"), tight=True)
     env.check("oracle: exact_round_oracle keeps ROUND with an int scale", sql.count(", 4)") == 3
               and "TRUNC(" not in sql, sql)
 
@@ -60,8 +59,8 @@ def postgres_str_digits(env):
     pattern writes the correctly rounded 17 digits; the same TO_CHAR gave the SQL Server text on the 100 values),
     for a literal product, a column, a variable, an int and a decimal value; ROUND of a float keeps the exact binary
     template."""
-    from tsql_translator import tsql_expr
-    digits = getattr(tsql_expr, "STR_DIGITS", None)
+    from tsql_translator import tsql_number_format
+    digits = getattr(tsql_number_format, "STR_DIGITS", None)
     env.check("postgres: STR_DIGITS is the EEEE pattern of 17 significant digits",
               digits == "9.9999999999999999EEEE", digits)
     forms = ("SELECT STR(4.45E0 * 0.3E0, 10, 2) AS v", "SELECT STR(rating, 10, 2) AS v FROM products",
@@ -69,12 +68,12 @@ def postgres_str_digits(env):
              "SELECT STR(1.005, 10, 2) AS v")
     for text in forms:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         rungs = re.findall(r"ROUND\(CAST\(TO_CHAR\(.*?'9\.9999999999999999EEEE'\) AS DECIMAL\), (\d+)\)", sql)
         env.check("postgres: %s rounds the 17-digit decimal in each rung" % text,
                   result.ok and rungs and "POWER(" not in sql and "DIV(" not in sql, result.refusal or sql[:400])
     result = env.translate("SELECT ROUND(4.45E0 * 0.3E0, 2) AS v", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result, tight=True) if result.ok else ""
     env.check("postgres: ROUND of a float keeps the exact binary template", result.ok and "DIV(" in sql
               and "EEEE" not in sql, result.refusal or sql[:300])
 
@@ -91,7 +90,7 @@ ISNUMERIC_8116 = ("SELECT ISNUMERIC(CAST('2020-01-01' AS date)) AS v", "SELECT I
 
 
 def isnumeric_kinds(env):
-    """ISNUMERIC (rows MISS-05 and FN-07, measured on SQL Server 2022): a value of a number type is 1 and NULL 0
+    """ISNUMERIC (measured on SQL Server 2022): a value of a number type is 1 and NULL 0
     (PostgreSQL raised 'operator does not exist: double precision ~ unknown'): ``CASE WHEN x IS NULL THEN 0 ELSE 1
     END`` with no regular expression and no W11 on both targets; datetime, smalldatetime and uniqueidentifier are 0
     (the CASE still reads x); date, time (also a time variable, a text literal on Oracle) and datetime2 raise Msg 8116
@@ -99,13 +98,13 @@ def isnumeric_kinds(env):
     for target in env.targets:
         for text in ISNUMERIC_ONE:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result, tight=True) if result.ok else ""
             env.check("%s: %s is 1 for a number, 0 for NULL" % (target, text), result.ok
                       and "IS NULL THEN 0 ELSE 1 END" in sql and "REGEXP_LIKE" not in sql and " ~ " not in sql
                       and not [w for w in result.warnings if w.id == "W11"], result.refusal or sql[:300])
         for text in ISNUMERIC_ZERO:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result, tight=True) if result.ok else ""
             env.check("%s: %s is 0 and reads the value" % (target, text), result.ok
                       and "IS NULL THEN 0 ELSE 0 END" in sql and "REGEXP_LIKE" not in sql and " ~ " not in sql,
                       result.refusal or sql[:300])
@@ -114,7 +113,7 @@ def isnumeric_kinds(env):
             env.check("%s: %s is R25 (Msg 8116)" % (target, text), not result.ok and result.refusal.id == "R25"
                       and "Msg 8116" in result.refusal.message, result.refusal or result.sql)
         result = env.translate("SELECT ISNUMERIC(name) AS v FROM customers", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         env.check("%s: ISNUMERIC of a text keeps the regular expressions and W11" % target, result.ok
                   and ("REGEXP_LIKE(" in sql if target == "oracle" else " ~ " in sql)
                   and [w for w in result.warnings if w.id == "W11"], result.refusal or sql[:300])
@@ -130,7 +129,7 @@ def char_nul(env):
         env.check("postgres: %s is R25 (the NUL character)" % text, not result.ok and result.refusal.id == "R25"
                   and "NUL character" in result.refusal.message, result.refusal or result.sql)
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         env.check("oracle: %s keeps its NUL character" % text, result.ok and ("CHR(0)" in sql or "NCHR(0)" in sql),
                   result.refusal or sql[:300])
     for text in ("SELECT CHAR(10) AS v", "SELECT CHAR(65) AS v", "SELECT NCHAR(65) AS v",
@@ -148,16 +147,16 @@ def str_wide(env):
     wide = "'FM" + "9" * 39 + "0'"
     for target in env.targets:
         result = env.translate("SELECT STR(1E30, 40) AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         env.check("%s: STR(1E30, 40) writes 40 integer digits" % target, result.ok and wide in sql
                   and "'FM" + "9" * 40 not in sql, result.refusal or sql[:300])
         result = env.translate("SELECT STR(1.5E0, 10, 2) AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result, tight=True) if result.ok else ""
         env.check("%s: STR(x, 10, 2) masks 7 integer digits with 2 decimals, 8 with 1 and 10 with 0" % target,
                   result.ok and "'FM9999990.00'" in sql and "'FM99999990.0'" in sql and "'FM9999999990'" in sql,
                   result.refusal or sql[:300])
     result = env.translate("SELECT STR(1E200, 10) AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result, tight=True) if result.ok else ""
     guard = "WHEN ABS(TO_BINARY_DOUBLE(1E200D)) >= 1E10 THEN RPAD('*', 10, '*')"
     env.check("oracle: |x| >= 10^len is the stars before any ROUND", result.ok and guard in sql
               and sql.index(guard) < sql.index("ROUND("), result.refusal or sql[:300])

@@ -2,8 +2,9 @@
 
 This module holds what every rule module needs and nothing that changes per rule: the API data classes
 (re-exported by ``tsql``), the refusal and warning texts, the ``Rule`` registration record, the ``RuleContext``
-that the pipeline hands to every rule, and the T-SQL type helpers. It imports sqlglot and the standard library
-only; ``tsql.py`` imports it only when the sqlglot version guard passes.
+that the pipeline hands to every rule, and the T-SQL type helpers. It imports sqlglot, the standard library and
+the modules without sqlglot (``_contract``, ``tsql_codes``, ``tsql_facts``) only; ``tsql.py`` imports it only when the
+sqlglot version guard passes.
 
 How a rule module plugs in (the full interface is in the docstring of ``Rule`` and ``RuleContext``):
 
@@ -26,150 +27,18 @@ import contextlib
 import re
 import threading
 import weakref
+from copy import deepcopy
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Callable
 
 from sqlglot import exp
 
+from ._contract import MAX_BYTES, MODES, Options
+from .tsql_codes import REFUSALS, REFUSAL_VARIANTS, WARNINGS, WARNING_VARIANTS  # noqa: F401
+from .tsql_facts import INTS, MONEYS
+
 TARGETS = ("oracle", "postgres")
-MODES = ("read", "write")
-
-# -- refusals and warnings ---------------------------------------------------------------------------
-
-REFUSALS = {
-    "R01": "Only one statement runs per run (DECLARE/SET of constants and GO lines before it are allowed).",
-    "R02": "GO with a repeat count is not supported.",
-    "R03": "Control flow is not supported: only one query or one write (with DECLARE/SET of constants before it) "
-           "runs.",
-    "R04": "EXEC, sp_ procedures and dynamic SQL are not supported: there is no stored procedure translation.",
-    "R05": "Temporary tables and table variables are not supported: use a CTE or a derived table.",
-    "R06": "The value of {var} would come from an undefined row: add TOP 1 .. ORDER BY or an aggregate.",
-    "R07": "SET {option} OFF is not supported.",
-    "R08": "SET LANGUAGE '{language}' is not supported: names are always English. Only us_english and British are "
-           "accepted.",
-    "R09": "Write mode runs one statement. Session settings are not supported.",
-    "R10": "Write mode commits one statement itself. Remove BEGIN TRAN / COMMIT / ROLLBACK / SAVE TRAN.",
-    "R11": "Four-part names are not supported: write database.schema.table.",
-    "R12": "PostgreSQL reads only the current database: remove the database name or connect to that database.",
-    "R13": "Table {table} exists under several owners ({owners}) and has no synonym: write OWNER.{table}, or "
-           "LINK.OWNER.{table}.",
-    "R14": "Oracle has no empty binary value (an empty RAW is NULL).",
-    "R15": "TOP .. WITH TIES needs ORDER BY.",
-    "R16": "UPDATE/DELETE/INSERT/MERGE TOP (n) changes an arbitrary set of n rows on SQL Server. Use a WHERE on the "
-           "key, or a CTE with SELECT TOP (n) .. ORDER BY <unique key>.",
-    "R17": "The ORDER BY of TOP does not end with a unique key: SQL Server picks arbitrary rows among ties. Add the "
-           "key to the ORDER BY.",
-    "R18": "The join matches several source rows for one target row. SQL Server picks an arbitrary row. Join on a "
-           "unique key or aggregate the source.",
-    "R19": "The column types are unknown, so the rows to change cannot be matched as SQL Server matches them. Pass "
-           "the schema of the target (its column types), or write the statement in the target SQL.",
-    "R20": "Oracle returns only new values, and only from single-row INSERT VALUES, UPDATE and DELETE. Remove OUTPUT "
-           "and run a SELECT after the change.",
-    "R21": "NEXT VALUE FOR .. OVER (ORDER BY ..) is not supported.",
-    "R22": "These need the same session as the INSERT. Use OUTPUT inserted.<id>, or a SELECT after the change.",
-    "R23": "@@ variables are not supported. Read the affected row count from the database driver.",
-    "R24": "This statement is not supported by the translator.",
-    "R25": "This T-SQL construct is not supported by the translator: {detail}.",
-    "R26": "This recursive CTE has more than one recursive part. Combine them into one recursive SELECT and run "
-           "again.",
-    "R27": "This LIKE pattern has an empty [] set or ends with the escape character. Change the pattern.",
-    "R28": "Write the PIVOT source as a derived table with an explicit column list.",
-    "R29": "List the columns in the APPLY subquery instead of SELECT *.",
-    "R30": "This collation has no equivalent on Oracle/PostgreSQL. Remove COLLATE.",
-    "R31": "FOR XML is supported only as STUFF((SELECT ',' + col .. FOR XML PATH('')), 1, 1, ''). Use STRING_AGG.",
-    "R32": "This SQL Server catalog view is not available. Use INFORMATION_SCHEMA.",
-    "R33": "OBJECT_ID needs a literal name, for example OBJECT_ID('dbo.orders').",
-    "R34": "CHECKSUM is a SQL Server hash. Use HASHBYTES('SHA2_256', ..) or compare the columns.",
-    "R35": "RAND with a seed cannot give the SQL Server numbers here. Use RAND() without a seed.",
-    "R36": "FORMAT with culture '{culture}' is not supported; use FORMAT without a culture, or CONVERT with a style.",
-    "R37": "PATINDEX needs a literal pattern here. Write the pattern as a string literal.",
-    "R38": "QUOTENAME needs a literal quote character.",
-    "R39": "CONVERT style 130/131 (Hijri) is not supported.",
-    "R40": "TRY_PARSE/PARSE with culture '{culture}' is not supported; use TRY_CONVERT(type, x, style).",
-    "R41": "TIME arithmetic is not supported on Oracle; convert to datetime2 first.",
-    "R42": "datetimeoffset offsets cannot be kept on PostgreSQL; the value is shown in the session time zone (instant "
-           "is correct).",
-    "R43": "Operand type clash: datetime2 is incompatible with int. Use DATEADD(day, n, column).",
-    "R44": "Column {column} is an Oracle LONG column: it can only be selected, not filtered, sorted, grouped or "
-           "passed to a function.",
-    "R45": "Column {column} is an Oracle spatial column with no T-SQL type.",
-    "R46": "Column {column} is a PostgreSQL jsonb column: a write into it cannot give the SQL Server result.",
-    "R47": "TRUNCATE would not reset the identity on Oracle in one statement. Use DELETE, or write it in Oracle SQL.",
-    "R48": "Read runs a query only. Switch to Write for INSERT, UPDATE, DELETE, MERGE or DDL.",
-    "R49": "T-SQL syntax error at line {line}, column {col}: {detail}.",
-    "R50": "Conversion failed when converting date and/or time from character string: '{text}'.",
-    "R51": "The statement is too deeply nested or its translation is too long.",
-}
-
-# Second texts of the refusals that have two; a caller picks one with message=.
-REFUSAL_VARIANTS = {
-    "R06_write": "In Write, variables take constants only.",
-    "R07_ANSI_NULLS": "SET ANSI_NULLS OFF is not supported: write IS NULL / IS NOT NULL.",
-    "R07_CONCAT_NULL_YIELDS_NULL": "SET CONCAT_NULL_YIELDS_NULL OFF is not supported: wrap the operands in "
-                                   "ISNULL(x, '').",
-    "R20_merge": "MERGE .. OUTPUT is not supported.",
-    "R36_pattern": "This FORMAT pattern is not supported. Use N, F, D, C, P, X or a #,##0.00 pattern.",
-    "R49_variable": "Must declare the scalar variable {var}.",
-    "R46_odoo": "Column {column} holds Odoo JSON data: change it in Odoo.",
-}
-
-WARNINGS = {
-    "W01": "Oracle stores empty text as NULL. Empty text shows as NULL, and a write of '' stores NULL.",
-    "W02": "Text comparisons are case-sensitive and see trailing spaces (SQL Server text rules are off).",
-    "W03": "SQL Server text rules: these comparisons cannot use an index (measured 2x to 117x slower on 200,000 "
-           "rows); a merged group shows MIN() of its values.",
-    "W04": "Hints were removed: {hints}. MAXRECURSION has no equivalent (Oracle stops a cycle with ORA-32044; "
-           "PostgreSQL runs until the time-out).",
-    "W05": "LIKE ranges follow code-point order ('[a-f]' does not match 'é').",
-    "W06": "'..23:59:59.999' keeps its value; SQL Server datetime rounds it to the next day.",
-    "W07": "Metadata functions and INFORMATION_SCHEMA return the target's own names (schema, user, data types, "
-           "version).",
-    "W08": "GETDATE() reads the database host clock (Oracle SYSTIMESTAMP) / LOCALTIMESTAMP in the session time zone "
-           "(PostgreSQL).",
-    "W09": "PostgreSQL keeps microseconds: the 7th fraction digit is lost.",
-    "W10": "Text with AM/PM, offsets or non-English month names does not convert (NULL or an error).",
-    "W11": "ISNUMERIC: currency symbols other than $ and tab characters are not modelled.",
-    "W12": "Company-dependent values of company {company}; NULL where Odoo uses the default value (ir_default).",
-    "W13": "Translated values in language {lang}.",
-    "W14": "Oracle commits DDL and TRUNCATE at once: this cannot be rolled back.",
-    "W15": "Unique keys on this database are case- and space-sensitive: 'A' and 'a' are two keys here (SQL Server "
-           "refuses the second).",
-    "W16": "LISTAGG output is limited to 4,000 bytes (ORA-01489).",
-    "W17": "ORDER BY a CLOB uses its first 4,000 characters.",
-    "W19": "Column types are unknown: type rules are off for {tables}.",
-    "W20": "A name over 63 bytes is cut by PostgreSQL.",
-    "W22": "FOR XML PATH('') keeps the &amp; &lt; &gt; entities, as SQL Server. Use STRING_AGG for plain text.",
-    "W23": "RAND() gives one value per query through a scalar subquery; Oracle does not guarantee it.",
-    "W24": "CHAR/ASCII above 127 use code page 1252 and can differ.",
-    "W25": "MIN/MAX of text: punctuation order can differ from SQL Server.",
-    "W26": "The value shows in the session time zone; the instant is correct.",
-    "W27": "SQLGlot: {message}",
-    "W28": "N'..' holds characters that a database character set of this statement ({charset}) may not store: the N "
-           "is kept, but a client that sends the statement text in the database character set can still turn "
-           "such a character into '?'. Next to a VARCHAR2 or CHAR value in CASE, COALESCE or UNION, Oracle raises "
-           "ORA-12704.",
-    "W29": "These SET options were removed: {options}. On SQL Server they change messages, statistics, plans and "
-           "limits only, except ANSI_WARNINGS OFF (with ARITHABORT OFF), where a divide by zero or an overflow gives "
-           "NULL; here it raises an error.",
-    "W30": "{names}: the statement does not read the value, so the target does not compute it. SQL Server computes it "
-           "at the assignment and stops there on its error (an overflow, a conversion error, or a subquery with more "
-           "than one row); remove the variable, or read it.",
-}
-
-WARNING_VARIANTS = {
-    "W05_column": "A LIKE pattern from a column runs with the target LIKE: [ ] sets are not supported there.",
-    "W08_postgres": "GETDATE() and the other clock functions read the clock in the time zone of the PostgreSQL session "
-                    "(LOCALTIMESTAMP): set the session time zone of the SQL Server host (for example SET TIME ZONE "
-                    "'UTC').",
-    "W08_session_utc": "The session runs in UTC, so GETDATE() and the other clock functions read the clock in UTC: the "
-                       "times are UTC.",
-    "W20_quote": "A double quote in an Oracle name is replaced by '.",
-    "W01_computed": "Oracle stores empty text as NULL: {column} is not a stored column, so where it is '' on SQL "
-                    "Server it is NULL here, and the comparison with '' does not find that row.",
-    "W01_untyped": "Oracle stores empty text as NULL: {column} is a column of a table that is not in the schema, "
-                   "so where it is '' on SQL Server it is NULL here, and the comparison with '' does not find that "
-                   "row.",
-}
 
 
 def _format(text, fmt):
@@ -184,34 +53,15 @@ def _format(text, fmt):
 # -- API data classes -----------------------------------------------------------
 
 @dataclass(frozen=True)
-class Options:
-    text_rules: bool = True        # C1; ignored in Write (always True)
-    lang: str = "en_US"            # O01 (Odoo profile)
-    company: int = 1               # O02 (Odoo profile)
-    nchar_keep: bool = False       # L04: keep N'..' on Oracle, also a text that fits the character set (the user)
-    # T03, T04 on PostgreSQL: the ICU collations that the target database has. A caller passes the names that it read
-    # from pg_catalog.pg_collation (() when not known: the rules then use the form without ICU). The default (both
-    # names) is the test engines and the documented form, for callers that do not read the target.
-    icu_collations: tuple = ("en-US-x-icu", "und-x-icu")
-    # L04 on Oracle: the NLS_CHARACTERSET of the home database (a caller passes it, "unknown" when it cannot read
-    # it: then only ASCII fits; None: not given, no check, as for a Unicode database). N'..' is kept for a text with
-    # a character that this character set, or the unknown character set of a database link of the statement, cannot
-    # store (W28).
-    charset: str = None
-    # None (default) or "odoo": the Odoo profile reads the Odoo flags of a PostgreSQL catalogue document (the O rules,
-    # W12, W13); without it these flags are ignored (tsql_schema.for_profile).
-    profile: str = None
-    # W08 on PostgreSQL: True when the caller runs the statement in a session whose time zone is UTC; W08 then has
-    # the text W08_session_utc instead of the advice to set the session time zone. It changes no SQL.
-    session_utc: bool = False
-
-
-@dataclass(frozen=True)
 class Context:
     target: str                    # "oracle" | "postgres"
     mode: str                      # "read" | "write"
     schema: object = None          # tsql_schema.TsqlSchema | None, from tsql_schema.build(document)
     options: Options = field(default_factory=Options)
+
+    def __post_init__(self):
+        if self.options is not None and not isinstance(self.options, Options):
+            raise ValueError("options must be an Options, not %r" % (self.options,))
 
 
 @dataclass(frozen=True)
@@ -246,12 +96,12 @@ class Translation:
     refusal: Refusal | None
     returning: list | None         # M04 Oracle out-bind columns [{name, type}]
     schema_state: str              # "loaded" | "partial" | "missing" | "failed"
-    translator: str                # "tsql-translator 0.2.0; sqlglot 30.23.0; schema <12 hex of the signature>"
+    translator: str                # "tsql-translator 0.3.0; sqlglot 30.23.0; schema <12 hex of the signature>"
     elapsed_ms: int
     schema_signature: str | None = None
 
     def to_dict(self):
-        """The body of /api/sql/translate, without the HTTP status."""
+        """The translation as a dict of JSON values, for a program that sends it on."""
         out = {"ok": self.ok, "sql": self.sql, "keyword": self.keyword, "source_keyword": self.source_keyword,
                "rules": list(self.rules), "warnings": [n.to_dict() for n in self.warnings],
                "returning": self.returning,
@@ -272,6 +122,9 @@ class RefuseError(Exception):
         self.line = line
         self.col = col
 
+    def __reduce__(self):
+        return type(self), (self.id, self.message, self.line, self.col)
+
     def refusal(self):
         return Refusal(self.id, self.message, self.line, self.col)
 
@@ -282,8 +135,8 @@ class RefuseError(Exception):
 class Rule:
     """One translation rule, as a rule module registers it in one of its lists.
 
-    ``id``      the spec id ("X01", "D02", "Q02", "T02", "O01", "M06", "K03"); the pipeline records it in
-                ``Translation.rules`` when the rule changes the tree, and skips the rule when the id is in
+    ``id``      the rule id of docs/rules.md ("X01", "D02", "Q02", "T02", "O01", "M06", "K03"); the pipeline records it
+                in ``Translation.rules`` when the rule changes the tree, and skips the rule when the id is in
                 ``_disabled``.
     ``fn``      ``fn(node, rc) -> exp.Expr | None``: a replacement node, or None (no change; or an in-place change
                 with ``rc.applied(id)``).
@@ -293,7 +146,38 @@ class Rule:
     ``targets`` the target dialects where the rule applies ("oracle", "postgres").
     ``modes``   "read", "write" or both.
     ``types``   True when the rule needs column types: without a typed schema (W19) the pipeline skips it.
-    ``name``    short name for the "applied rules" list of the screen.
+    ``name``    short name of the rule for a list of the applied rules (docs/rules.md).
+
+    The interface of a rule module (steps P2 to P15: see ``tsql.py``):
+
+    * ``tsql_rules.py`` imports the module once and joins its lists (``LITERAL_RULES``, ``EXPR_RULES``, ``QUERY_RULES``,
+      ``TEXT_RULES``, ``ORDER_RULES``, ``WRITE_RULES``, ``PREPASS_RULES``) and its generator tables. A new rule changes
+      only the list of its module.
+    * Within one step the lists of the modules run in the order of ``tsql_rules.py`` and, for one node, the rules run
+      in list order, each on the node that the previous rule returned.
+    * A rule that returns a node gets its id in ``Translation.rules``; a rule that changes ``node`` in place calls
+      ``rc.applied(rule_id)`` itself.
+    * Types: ``rc.type_of(node)`` gives the T-SQL type (``exp.DataType``) or None; ``tsql_types.kind_of``,
+      ``tsql_types.sql_type``, ``tsql_base.precision_scale`` and ``text_length`` read it. Catalogue facts:
+      ``rc.column(column_node)`` -> ``tsql_schema.ColumnInfo``, ``rc.table(table_node)`` -> ``tsql_schema.TableInfo``.
+    * New nodes: type them with ``tsql_base.set_type(node, "decimal(12,2)")`` (the pipeline types untyped nodes again
+      after P10 from the catalogue; a set type stays). Names that a rule creates (ROWID, dual, NEXTVAL, rid_) are
+      written as made; ``tsql_base.raw(node)`` protects a copied user node from the rename pass.
+    * Refuse: ``rc.refuse("R35", node=node)`` raises (message from ``tsql_base.REFUSALS``, placeholders as keyword
+      arguments, or ``message=`` from ``REFUSAL_VARIANTS``). It returns without raising when the id is in the
+      negative-control set ``_disabled``, so write ``rc.refuse(...); return None``.
+    * Warn: ``rc.warn("W23", rule="X23")`` (text from ``tsql_base.WARNINGS``, or ``text=`` from ``WARNING_VARIANTS``).
+    * Generator: ``GENERATOR_ORACLE`` / ``GENERATOR_POSTGRES`` map an expression class to ``fn(generator, node) ->
+      str`` (added to the TRANSFORMS of ``tsql_dialects.OracleX`` / ``PostgresX``); ``GENERATOR_METHODS`` maps
+      ``(target, method)`` for ``lateral_sql``, ``set_operation``, ``merge_sql``, ``delete_sql``, ``datatype_sql`` to
+      ``fn(generator, node, base) -> str`` (``base(node)`` runs the SQLGlot method). ``tsql_rules.py`` raises at
+      import when two modules register the same key.
+    * Pre-pass (P2): ``fn(text, tokens, rc) -> [(start, end, new_text)]``, edits on raw character spans of one GO
+      batch (``end`` exclusive), applied after the core rewrites. ``tokens`` come from
+      ``tsql_dialects.TsqlX().tokenize(text)`` (inclusive ``start`` / ``end`` offsets; a string or a comment is one
+      token or no token). An edit may add a fourth item, the parts of ``new_text`` that copy the text
+      (``[(offset in new_text, offset in text, length)]``), so that a refusal inside the copy reports its source
+      position. Use it only for a form that SQLGlot cannot parse (for example ``DELETE .. OUTPUT .. WHERE``).
     """
     id: str
     fn: Callable
@@ -314,7 +198,7 @@ class RuleContext:
     Read-only for rules: ``target``, ``mode``, ``options``, ``schema`` (``tsql_schema.TsqlSchema`` or None),
     ``typed`` (True when the statement was typed from the catalogue), ``text_rules`` (the effective SQL Server text
     rules switch: always True in Write), ``session`` (batch settings consumed by B02: ``dateformat`` "mdy",
-    ``datefirst`` 7, ``language``, ``quoted_identifier``, ``rowcount``), ``disabled`` (the negative-control ids) and
+    ``datefirst`` 7, ``language``, ``rowcount``), ``disabled`` (the negative-control ids) and
     ``root`` (the current statement). Rules may keep their own data in ``rc.data[rule_id]``. The newest instance of a
     thread is the translation that runs there (``active_context``: the type owner keeps its per-translation memo in
     ``rc.data`` and reads the catalogue of a reader that has no RuleContext).
@@ -328,8 +212,7 @@ class RuleContext:
         self.disabled = frozenset(disabled)
         self.text_rules = True if mode == "write" else bool(options.text_rules)
         self.typed = False
-        self.session = {"dateformat": "mdy", "datefirst": 7, "language": "us_english",
-                        "quoted_identifier": True, "rowcount": None}
+        self.session = {"dateformat": "mdy", "datefirst": 7, "language": "us_english", "rowcount": None}
         self.root = None
         self.rules = []
         self.notes = {}
@@ -337,6 +220,7 @@ class RuleContext:
         self.returning = None
         self.data = {}
         self.untyped_tables = []
+        _GROWTH.statement = 0
         _ACTIVE.context = weakref.ref(self)
 
     @property
@@ -378,25 +262,27 @@ class RuleContext:
         if not causes:
             self.notes.pop(wid, None)
 
-    def refuse(self, rid, message=None, node=None, **fmt):
+    def refuse(self, rid, message=None, node=None, line=None, col=None, **fmt):
         """Stop the translation with refusal ``rid`` (raises RefuseError), unless ``rid`` is in ``_disabled``.
-        ``node`` gives the line and column when sqlglot kept them (the line in the whole text: the pipeline keeps the
-        first line of the batch of the statement in ``data["line_offset"]``)."""
+        ``line`` and ``col`` give the position of a token in the edited batches; without them ``node`` gives the line
+        and column when sqlglot kept them (the line in the whole text: the pipeline keeps the first line of the batch
+        of the statement in ``data["line_offset"]``)."""
         if rid in self.disabled:
             return
         if message is None:
             message = _format(REFUSALS.get(rid, rid), fmt)
-        line, col = node_position(node)
-        if line is not None:
-            line += self.data.get("line_offset", 0)
+        if line is None:
+            line, col = node_position(node)
+            if line is not None:
+                line += self.data.get("line_offset", 0)
         raise self.refusal_at(rid, message, line, col)
 
     def refusal_at(self, rid, message, line=None, col=None):
         """The RefuseError of refusal ``rid`` at ``line``, ``col`` of the edited batches (the line with the offset of
         its batch), with the position in the user's text (``source_position``): every refusal with a position is
-        made here. ``message`` is the text, or a function of the source (line, col) that gives it."""
+        made here."""
         line, col = self.source_position(line, col)
-        return RefuseError(rid, message(line, col) if callable(message) else message, line, col)
+        return RefuseError(rid, message, line, col)
 
     def source_position(self, line, col):
         """(line, col) in the user's text of a position in the edited batches: after the pre-pass every position is
@@ -428,10 +314,10 @@ class RuleContext:
 
     def type_of(self, node):
         """The T-SQL type of ``node`` (``exp.DataType``) or None when unknown: the answer of the one type owner
-        (``set_type_owner``; this reader is "rule"), the same answer that ``tsql_expr.sql_type`` and ``owner_type``
-        give, or the pipeline type when no owner is registered."""
+        (``set_type_owner``), the same answer that ``tsql_types.sql_type`` and ``owner_type`` give, or
+        the pipeline type when no owner is registered."""
         owner = TYPE_OWNER
-        return tsql_type(node) if owner is None else owner(node, self, "rule")
+        return tsql_type(node) if owner is None else owner(node, self)
 
 
 USER_NODE = "tsql_user"  # a node of the user's text: its line and column are in the user's batch (``mark_user``)
@@ -460,6 +346,18 @@ def node_position(node):
     return None, None
 
 
+CARRIED = ("tsql_assign_pending", "tsql_slot", "tsql_v01_real")
+L01_DUE = "tsql_l01_due"
+
+
+def carry(old, new, keys=CARRIED):
+    for key in keys:
+        mark = old.meta_get(key)
+        if mark is not None and new is not old and new.meta_get(key) is None:
+            new.meta[key] = mark
+    return new
+
+
 def walk(root, rules, rc):
     """Apply ``rules`` to ``root`` as one pipeline step; returns the (possibly new) root.
 
@@ -467,12 +365,13 @@ def walk(root, rules, rc):
     nodes, deepest first; for each node every wanting rule of a matching class runs in list order, each on the
     node that the previous rule returned. A node that takes the place of a written value keeps the pending entry of
     that value (``settle_write``: the rule that decides the value finds it on the new node), its slot mark (the
-    final check of the assignment targets, ``tsql_expr.final_slots``) and the real mark of a folded real variable
+    final check of the assignment targets, ``tsql_final.final_slots``) and the real mark of a folded real variable
     (``tsql_v01_real``: the lowered PostgreSQL CAST AS DOUBLE PRECISION of the value stays the real value)."""
     active = [r for r in rules if r.wants(rc)]
     if not active:
         return root
     for rule in [r for r in active if not r.nodes]:
+        refuse_grown(root)
         rc.root = root
         new = rule.fn(root, rc)
         if new is not None and new is not root:
@@ -483,33 +382,35 @@ def walk(root, rules, rc):
     if not node_rules:
         return root
     wanting = {}
-    for node in reversed(list(root.dfs())):
-        current = node
-        order = _wanting(wanting, type(current), node_rules)
-        k = 0
-        while k < len(order):
-            position = order[k]
-            k += 1
-            rule = node_rules[position]
-            if current is not root and current.parent is None:
-                break  # removed from the tree by an earlier rule
-            new = rule.fn(current, rc)
-            if new is None or new is current:
-                continue
-            if current is root:
-                root = new
-            else:
-                current.replace(new)
-            for key in ("tsql_assign_pending", "tsql_slot", "tsql_v01_real"):
-                mark = current.meta_get(key)
-                if mark is not None and new.meta_get(key) is None:
-                    new.meta[key] = mark
-            if type(new) is not type(current):
-                order = _wanting(wanting, type(new), node_rules)
-                k = bisect.bisect_right(order, position)
-            current = new
-            rc.applied(rule.id)
-        rc.root = root
+    try:
+        for node in reversed(list(root.dfs())):
+            current = node
+            order = _wanting(wanting, type(current), node_rules)
+            k = 0
+            while k < len(order):
+                position = order[k]
+                k += 1
+                rule = node_rules[position]
+                if current is not root and current.parent is None:
+                    break  # removed from the tree by an earlier rule
+                refuse_grown(root)
+                _GROWTH.rule = 0
+                new = rule.fn(current, rc)
+                if new is None or new is current:
+                    continue
+                if current is root:
+                    root = new
+                else:
+                    current.replace(new)
+                carry(current, new)
+                if type(new) is not type(current):
+                    order = _wanting(wanting, type(new), node_rules)
+                    k = bisect.bisect_right(order, position)
+                current = new
+                rc.applied(rule.id)
+            rc.root = root
+    finally:
+        _GROWTH.rule = None
     return root
 
 
@@ -519,6 +420,77 @@ def _wanting(wanting, cls, node_rules):
     if order is None:
         order = wanting[cls] = [i for i, rule in enumerate(node_rules) if issubclass(cls, rule.nodes)]
     return order
+
+
+GROWTH_LIMIT = MAX_BYTES * 6 // 5
+RULE_GROWTH_LIMIT = 2 * GROWTH_LIMIT
+OWN_SIZES = ((exp.Dot, 1), (exp.Binary, 3), (exp.Paren, 2), (exp.Case, 8), (exp.If, 10), (exp.Anonymous, 2),
+             (exp.Cast, 0), (exp.TsOrDsToDate, 0), (exp.TimeStrToTime, 0), (exp.Func, 5), (exp.DataType, 3),
+             (exp.Null, 4), (exp.Not, 4), (exp.Between, 13), (exp.Select, 7))
+NAMED = (exp.Identifier, exp.Literal, exp.Var, exp.National, exp.Anonymous)
+_OWN_SIZES = {}
+
+
+class _Growth(threading.local):
+    scopes = 0
+    statement = 0
+    rule = None
+
+
+_GROWTH = _Growth()
+
+
+def _own_size(cls):
+    size = next((size for kind, size in OWN_SIZES if issubclass(cls, kind)), 0)
+    _OWN_SIZES[cls] = size, issubclass(cls, NAMED), hasattr(cls, "holes")
+    return _OWN_SIZES[cls]
+
+
+def written_size(node, limit=GROWTH_LIMIT):
+    total, waiting = 0, [(node, 1)]
+    while waiting and total <= limit:
+        item, times = waiting.pop()
+        cls = type(item)
+        size, named, joins = _OWN_SIZES.get(cls) or _own_size(cls)
+        if joins:
+            size, children = item.holes()
+            total += times * size
+            waiting.extend((child, times * uses) for child, uses in children if uses)
+            continue
+        total += times * (size + len(item.name) if named else size)
+        for value in item.args.values():
+            if isinstance(value, exp.Expr):
+                waiting.append((value, times))
+            elif type(value) is list:
+                waiting.extend((child, times) for child in value if isinstance(child, exp.Expr))
+    return total
+
+
+def refuse_long(size, limit=GROWTH_LIMIT):
+    if size > limit:
+        raise RefuseError("R51", REFUSALS["R51"])
+
+
+def refuse_grown(root):
+    if _GROWTH.statement > GROWTH_LIMIT:
+        _GROWTH.statement = 0
+        refuse_long(written_size(root))
+
+
+class Kept(tuple):
+    def __deepcopy__(self, memo):
+        return self
+
+
+def _measured_copy(self):
+    if _GROWTH.scopes and not isinstance(self, exp.DataType):
+        size = written_size(self)
+        refuse_long(size)
+        _GROWTH.statement += size
+        if _GROWTH.rule is not None:
+            _GROWTH.rule += size
+            refuse_long(_GROWTH.rule, RULE_GROWTH_LIMIT)
+    return deepcopy(self)
 
 
 # -- tree walks ---------------------------------------------------------------------------------------------------
@@ -585,7 +557,20 @@ def _find_all(self, *expression_types, bfs=True):
                 append(value)
 
 
-FAST_WALKS = {"bfs": _bfs, "dfs": _dfs, "walk": _walk, "find_all": _find_all}
+def balanced(operands, links):
+    """A balanced tree of ``operands`` in their order. The links between them come from the end of ``links``, the link
+    of the first two operands first."""
+    if len(operands) == 1:
+        return operands[0]
+    middle = (len(operands) + 1) // 2
+    left = balanced(operands[:middle], links)
+    link = links.pop()
+    link.set("this", left)
+    link.set("expression", balanced(operands[middle:], links))
+    return link
+
+
+FAST_WALKS = {"bfs": _bfs, "dfs": _dfs, "walk": _walk, "find_all": _find_all, "copy": _measured_copy}
 _WALKS_LOCK = threading.Lock()
 _WALKS_USERS = 0
 _WALKS_BEFORE = {}  # the walks of ``exp.Expression`` when the first open scope started
@@ -600,8 +585,9 @@ def walks():
     after a node (a rule that changes the node it got sees its new children), and keep ``prune``; ``walks_match``
     compares them with the sqlglot walks (``SQLGLOT_WALKS``).
 
-    They replace ``bfs``, ``dfs``, ``walk`` and ``find_all`` of ``exp.Expression`` only while a scope is open: nested
-    and concurrent scopes share one installation (a count under a lock): the first one saves the four functions that
+    They replace ``bfs``, ``dfs``, ``walk``, ``find_all`` and ``copy`` (``_measured_copy`` counts the copied text) of
+    ``exp.Expression`` only while a scope is open: nested
+    and concurrent scopes share one installation (a count under a lock): the first one saves the functions that
     ``exp.Expression`` has at that moment (SQLGlot's, or a function that the host put there), and the last one that
     closes puts them back, also after an exception. ``tsql.translate`` opens one for each translation; a check or a
     tool that calls the rules outside a translation opens its own."""
@@ -612,9 +598,11 @@ def walks():
             for name, fn in FAST_WALKS.items():
                 setattr(exp.Expression, name, fn)
         _WALKS_USERS += 1
+    _GROWTH.scopes += 1
     try:
         yield
     finally:
+        _GROWTH.scopes -= 1
         with _WALKS_LOCK:
             _WALKS_USERS -= 1
             if _WALKS_USERS == 0:
@@ -649,6 +637,38 @@ UNICODE_TYPES = frozenset({T.NVARCHAR, T.NCHAR})
 DATE_TYPES = frozenset({T.DATE, T.DATETIME, T.DATETIME2, T.SMALLDATETIME, T.TIMESTAMP, T.TIMESTAMPTZ})
 TIME_TYPES = frozenset({T.TIME})
 BIT_TYPES = frozenset({T.BIT, T.BOOLEAN})
+INT_RANGES = {T.INT: INTS["int"], T.BIGINT: INTS["bigint"], T.SMALLINT: INTS["smallint"], T.TINYINT: INTS["tinyint"],
+              T.UTINYINT: INTS["tinyint"]}
+
+
+def _money(value):
+    units = int(value * 10000)
+    return Decimal("%s%d.%04d" % (("-" if units < 0 else "",) + divmod(abs(units), 10000)))
+
+
+MONEY_RANGES = {T.MONEY: tuple(map(_money, MONEYS["money"])), T.SMALLMONEY: tuple(map(_money, MONEYS["smallmoney"]))}
+# FORMAT cultures (SQL Server 2022 measured): en-US and en-GB in any letter case; without a culture the language of
+# the session (us_english en-US, british en-GB); '' and 'invariant' raise Msg 9818 (R36).
+CULTURES = {"en-us": "us", "en-gb": "gb"}
+LANGUAGE_CULTURE = {"british": "gb"}
+FromParts = collections.namedtuple("FromParts", "kind fields precision")
+_DAY_FIELDS = ("year", "month", "day")
+_CLOCK_FIELDS = ("hour", "min", "sec")
+FROM_PARTS = {
+    exp.DateFromParts: FromParts("date", _DAY_FIELDS, None),
+    exp.TimestampFromParts: FromParts("datetime", _DAY_FIELDS + _CLOCK_FIELDS + ("milli",), None),
+    "SMALLDATETIMEFROMPARTS": FromParts("smalldatetime", _DAY_FIELDS + _CLOCK_FIELDS[:2], None),
+    "TIMEFROMPARTS": FromParts("time", _CLOCK_FIELDS + ("fraction",), 4),
+    "DATETIME2FROMPARTS": FromParts("datetime2", _DAY_FIELDS + _CLOCK_FIELDS + ("fraction",), 7),
+    "DATETIMEOFFSETFROMPARTS": FromParts("datetimeoffset", _DAY_FIELDS + _CLOCK_FIELDS + (
+        "fraction", "hour_offset", "minute_offset"), 9)}
+COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+FLIPPED = {exp.EQ: exp.EQ, exp.NEQ: exp.NEQ, exp.GT: exp.LT, exp.GTE: exp.LTE, exp.LT: exp.GT, exp.LTE: exp.GTE}
+ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod)
+CASTS = (exp.Cast, exp.TryCast, exp.Convert)
+NUMBER_KINDS = ("int", "decimal", "money", "float")
+ORACLE = ("oracle",)
+POSTGRES = ("postgres",)
 
 
 def tsql_type(node):
@@ -660,7 +680,6 @@ def tsql_type(node):
 
 
 TYPE_OWNER = None
-TYPE_READERS = ("rule", "sql")
 _ACTIVE = threading.local()
 
 
@@ -672,11 +691,9 @@ def active_context():
 
 
 def set_type_owner(owner):
-    """Register the one owner of the T-SQL type of a node,
-    ``owner(node, rc, reader) -> exp.DataType | None``. ``reader`` names the asking reader (``TYPE_READERS``):
-    "rule" for ``RuleContext.type_of``, "sql" for a call ``tsql_expr.sql_type(node)`` or ``owner_type(node)``;
-    ``rc`` is the RuleContext, or None when the reader has none. Every reader gets the same answer.
-    ``tsql_expr`` registers ``tsql_expr.sql_type`` at import (this module cannot import it). Returns the owner that
+    """Register the one owner of the T-SQL type of a node, ``owner(node, rc=None) -> exp.DataType | None``; ``rc`` is
+    the RuleContext, or None when the caller has none. ``tsql_expr`` registers ``tsql_types.sql_type``
+    at import (this module cannot import it). Returns the owner that
     was registered before."""
     global TYPE_OWNER
     before, TYPE_OWNER = TYPE_OWNER, owner
@@ -689,40 +706,13 @@ def owner_type(node):
     so that a T rule, a Q rule and an M rule read the type that ``RuleContext.type_of`` and the X rules read
     (``tsql_type`` itself stays the pipeline type, which the owner starts from)."""
     owner = TYPE_OWNER
-    return tsql_type(node) if owner is None else owner(node, None, "sql")
+    return tsql_type(node) if owner is None else owner(node)
 
 
-def type_in(node, kinds):
-    dtype = tsql_type(node)
-    return dtype is not None and dtype.this in kinds
-
-
-def is_text(node):
-    return type_in(node, TEXT_TYPES) or str_literal(node)
-
-
-def is_int(node):
-    return type_in(node, INT_TYPES)
-
-
-def is_decimal(node):
-    return type_in(node, DECIMAL_TYPES)
-
-
-def is_float(node):
-    return type_in(node, FLOAT_TYPES)
-
-
-def is_numeric(node):
-    return type_in(node, NUMERIC_TYPES)
-
-
-def is_date(node):
-    return type_in(node, DATE_TYPES)
-
-
-def is_bit(node):
-    return type_in(node, BIT_TYPES)
+def dtype_text(dtype):
+    if dtype is None:
+        return "a value of unknown type"
+    return re.sub(r"\binteger\b", "int", dtype.sql(dialect="tsql").lower())
 
 
 def type_params(dtype):
@@ -771,6 +761,17 @@ def text_length(dtype):
     return params[0] if params else None
 
 
+def text_limit(unicode):
+    return 4000 if unicode else 8000
+
+
+def text_literal_type(text, unicode):
+    """The T-SQL type of a text literal: varchar(n) or nvarchar(n), a max type for one over 8,000 characters (4,000 with
+    N'..')."""
+    size = max(text_units(text), 1)
+    return "%s(%s)" % ("nvarchar" if unicode else "varchar", size if size <= text_limit(unicode) else "max")
+
+
 _BUILT_TYPES = {}
 BUILT_TYPES_MAX = 4096  # a long-running caller translates for a long time: the texts of new lengths stop being kept here
 
@@ -779,12 +780,15 @@ def build_type(text):
     """``exp.DataType`` of a T-SQL type text ("decimal(12,2)", "nvarchar(max)"): a new copy of the type that was
     parsed the first time (a parse costs about 50 us, and the typing of a guarded chain of 8 links asks for about
     370 types). "real" is FLOAT(24), as the parser gives it in a statement (SQLGlot builds the text "real" as FLOAT
-    without a size, which is float(53)): a catalogue column declared real keeps the type real."""
+    without a size, which is float(53)): a catalogue column declared real keeps the type real. "ntext" is TEXT with
+    the mark ``tsql_national`` (SQLGlot has one type for text and ntext)."""
     if not isinstance(text, str):
         return exp.DataType.build(text, dialect="tsql")
     built = _BUILT_TYPES.get(text)
     if built is None:
         built = exp.DataType.build("float(24)" if text.strip().lower() == "real" else text, dialect="tsql")
+        if text.strip().lower() == "ntext":
+            built.meta["tsql_national"] = True
         if len(_BUILT_TYPES) < BUILT_TYPES_MAX:
             _BUILT_TYPES[text] = built
     return built.copy()
@@ -800,8 +804,8 @@ def set_type(node, dtype):
 
 def settle_write(node, rule, rc):
     """The rule ``rule`` (L01, X06, X15, M02) decided the written value ``node`` that the
-    conversion point left to it (``tsql_expr.assign_conversion`` records it in ``rc.data["write_pending"]`` and marks
-    the value and the literal in its parentheses with ``tsql_assign_pending``). ``tsql_expr.final_write_check``
+    conversion point left to it (``tsql_assign.assign_conversion`` records it in ``rc.data["write_pending"]`` and marks
+    the value and the literal in its parentheses with ``tsql_assign_pending``). ``tsql_final.final_write_check``
     refuses a write with an entry that no rule settled: a decision is the record that the named rule ran on that
     value, not a prediction."""
     pending = rc.data.get("write_pending")
@@ -814,11 +818,8 @@ def settle_write(node, rule, rc):
 
 def keep_slot(old, new):
     """``new``, the node that takes the place of the written value ``old``, with its slot mark (``tsql_slot``: the
-    final check of the assignment targets, ``tsql_expr.final_slots``)."""
-    slot = old.meta_get("tsql_slot")
-    if slot is not None and new is not old and new.meta_get("tsql_slot") is None:
-        new.meta["tsql_slot"] = slot
-    return new
+    final check of the assignment targets, ``tsql_final.final_slots``)."""
+    return carry(old, new, ("tsql_slot",))
 
 
 def raw(node):
@@ -849,8 +850,129 @@ def literal_text(node):
     return None
 
 
+def text_units(text):
+    return len(text) if text.isascii() else len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def user_function(node):
+    return isinstance(node.parent, exp.Dot) and node.arg_key == "expression"
+
+
 def tsql_name(node):
-    """The T-SQL function name the TsqlX parser kept on an Anonymous node ("GETDATE"), else None."""
-    if isinstance(node, exp.Anonymous):
+    """The T-SQL function name the TsqlX parser kept on an Anonymous node ("GETDATE"), else None: also for a
+    ``user_function``."""
+    if isinstance(node, exp.Anonymous) and not user_function(node):
         return (node.meta.get("tsql") if node.meta else None) or (node.name or "").upper()
     return None
+
+
+def unparen(node):
+    """``node`` without its parentheses; a sign stays (``tsql_nodes._bare`` takes it off too)."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node
+
+
+def in_int_range(value):
+    low, high = INT_RANGES[T.INT]
+    return low <= int(value) <= high
+
+
+def is_assignment(node):
+    """True for ``col = value`` of UPDATE / MERGE SET (not a comparison)."""
+    return isinstance(node, exp.EQ) and isinstance(node.parent, exp.Update) and node.arg_key == "expressions"
+
+
+def is_star(item):
+    return isinstance(item, exp.Star) or (isinstance(item, exp.Column) and isinstance(item.this, exp.Star))
+
+
+def fraction_digits(dtype):
+    params = [p for p in type_params(dtype) if isinstance(p, int)]
+    return params[0] if params else 7
+
+
+NULL_COLUMN = "tsql_null_column"
+
+
+def is_untyped_null(node):
+    """True for the NULL literal (also in parentheses), not a typed NULL: ISNULL(NULL, b) has the type of b, and
+    ISNULL(CAST(NULL AS date), b) and ISNULL(@d, b) of a date variable NULL (V01 writes the typed NULL) are dates."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return isinstance(node, exp.Null) and not node.meta_get("tsql_type")
+
+
+def node_depth(node):
+    depth = 0
+    while node.parent is not None:
+        node, depth = node.parent, depth + 1
+    return depth
+
+
+def is_parser_text_cast(node):
+    """True for the CAST(x AS TEXT) that the SQLGlot T-SQL parser puts around the argument of LEN, LEFT and RIGHT
+    (S01, S06 drop it; X09 must leave it)."""
+    return isinstance(node, exp.Cast) and node.to.this == T.TEXT and node.arg_key == "this" \
+        and isinstance(node.parent, (exp.Length, exp.Left, exp.Right))
+
+
+def _func(name, *args):
+    """A target function call written as made (``RTRIM(x)``, ``NLSSORT(x, '..')``)."""
+    node = exp.Anonymous(this=name, expressions=list(args))
+    node.meta["tsql_raw"] = True
+    return node
+
+
+def is_default(node):
+    """True for the keyword DEFAULT as a written value; the name ``[default]`` is a column."""
+    return isinstance(node, exp.Var) and node.name.upper() == "DEFAULT"
+
+
+def unwrap_query(node):
+    while isinstance(node, (exp.Subquery, exp.Paren)) and not node.alias and node.this is not None:
+        node = node.this
+    return node
+
+
+def is_real(dtype):
+    """True for the T-SQL type real (float(1..24))."""
+    if dtype is None or dtype.this != T.FLOAT:
+        return False
+    bits = [p for p in type_params(dtype) if isinstance(p, int)]
+    return bool(bits) and bits[0] <= 24
+
+
+def table_info(rc, table):
+    if isinstance(table, exp.Schema):
+        table = table.this
+    if not isinstance(table, exp.Table):
+        return None
+    info = rc.table(table)
+    if info is None and rc.schema is not None and not rc.schema.failed:
+        info = rc.schema.table(table.catalog or None, table.db or None, table.name)
+    return info
+
+
+def format_culture(node, culture, rc):
+    if culture is None:
+        return LANGUAGE_CULTURE.get(rc.session.get("language"), "us")
+    text = literal_text(culture)
+    style = CULTURES.get(text.lower()) if text is not None else None
+    if style is None:
+        rc.refuse("R36", node=node, culture=text if text is not None else culture.sql())
+    return style
+
+
+def insert_columns(insert, info):
+    """[ColumnInfo or None] of the target columns of one INSERT in their order, or None when they are unknown. No
+    column list: the columns of the table without its identity column (SQL Server skips it)."""
+    target = insert.this
+    if isinstance(target, (exp.Schema, exp.Tuple)) and target.expressions and \
+            all(isinstance(c, (exp.Column, exp.Identifier)) for c in target.expressions):
+        names = [c.name for c in target.expressions]
+    elif info is not None:
+        names = [c.name for c in info.columns.values() if not c.identity]
+    else:
+        return None
+    return [info.columns.get(name.lower()) if info is not None else None for name in names]

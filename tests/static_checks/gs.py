@@ -1,12 +1,9 @@
-"""Static checks of group gs (no engine, no database).
+"""Static checks of the constants of a DEFAULT, of the range tests of TRY_CAST, and of the arguments that SQL Server
+rejects or converts to int or float; also LOG10 of 1 and the sums of STDEV. No engine, no database.
 """
 
-import sys
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
+from .helpers import sql_of, tool
 
 DEFAULT_CASES = (
     ("CREATE TABLE t_d1 (id int, a int DEFAULT 2.7)", "TRUNC(2.7)", "TRUNC(2.7)"),
@@ -44,13 +41,13 @@ def default_conversion(env):
     for text, ora, pg in DEFAULT_CASES:
         for target, needle in (("oracle", ora), ("postgres", pg)):
             result = env.translate(text, target, mode="write")
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s converts the DEFAULT to the column type" % (target, text[:60]),
                       result.ok and needle in sql, result.refusal or sql)
     for text, needle in DEFAULT_KEPT:
         for target in ("oracle", "postgres"):
             result = env.translate(text, target, mode="write")
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s keeps its DEFAULT" % (target, text[:60]), result.ok and needle in sql
                       and "CAST(" not in sql.split("DEFAULT", 1)[-1], result.refusal or sql)
     for text, target, needle in DEFAULT_REFUSED:
@@ -62,9 +59,6 @@ def default_conversion(env):
 
 
 def _seeded(env):
-    path = str(env.tool_dir)
-    if path not in sys.path:
-        sys.path.insert(0, path)
     from tsql_translator import tsql_convert
     return tsql_convert, tsql_convert.install({c.key: c for c in tsql_convert.seed_conversions()})
 
@@ -78,7 +72,7 @@ TRY_RANGE_CASES = (
 
 
 def try_range_first(env):
-    """With the seed table (the committed table refuses these keys until step 5),
+    """With the seed table (the committed table refuses these keys),
     TRY_CAST of a float to decimal, money or smallmoney tests the range on the binary source before it builds the
     exact decimal (``_binary_range_first``). Measured on SQL Server: TRY_CAST of 1E40, 1.7976931348623157E308,
     3.4028234663852886E38 and 1E130 to decimal(10,2), money, smallmoney, decimal(38,0) and decimal(38,20) is NULL;
@@ -89,7 +83,7 @@ def try_range_first(env):
         for text, bound in TRY_RANGE_CASES:
             for target in ("oracle", "postgres"):
                 result = env.translate(text, target)
-                sql = _flat(result.sql) if result.ok else ""
+                sql = sql_of(result) if result.ok else ""
                 head = sql.split("THEN", 1)[0]
                 env.check("%s: %s tests ABS(value) <= %s first" % (target, text[:50], bound), result.ok
                           and "<= %s" % bound in head and "POWER" not in head, result.refusal or sql[:300])
@@ -113,12 +107,12 @@ def real_literal_underflow(env):
     try:
         for text, folded in REAL_LITERALS:
             result = env.translate(text, "postgres")
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("postgres: %s folds to %s" % (text, folded), result.ok and "1E-50" not in sql and "7E-46" not in
                       sql and "UNDERFLOW" not in sql.upper(), result.refusal or sql)
         result = env.translate("SELECT CAST(1E-45 AS real) AS v", "postgres")
         env.check("postgres: CAST(1E-45 AS real) keeps the CAST of its subnormal", result.ok and "1E-45" in
-                  _flat(result.sql), result.refusal or result.sql)
+                  sql_of(result), result.refusal or result.sql)
     finally:
         tsql_convert.install(before)
 
@@ -131,7 +125,7 @@ def bit_finalizer(env):
     reaches the Oracle generator (Oracle 19c has neither): with the seed table the Oracle translation of the bit form
     has none, and the final cast check refuses one (``final_cast_check``)."""
     result = env.translate("SELECT TRY_CAST(is_active AS decimal(1,1)) AS v FROM customers", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: TRY_CAST(is_active AS decimal(1,1)) reads the range of the plan", result.ok and
               sql.startswith("SELECT CASE WHEN ABS("), result.refusal or sql)
     tsql_convert, before = _seeded(env)
@@ -140,20 +134,20 @@ def bit_finalizer(env):
                      "SELECT TRY_CAST(is_active AS decimal(5,2)) AS v FROM customers",
                      "SELECT TRY_CONVERT(decimal(5,2), is_active) AS v FROM customers"):
             result = env.translate(text, "oracle")
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("oracle (seed table): %s has no TRY_CAST" % text[:60], result.ok and "TRY_" not in sql.upper(),
                       result.refusal or sql)
     finally:
         tsql_convert.install(before)
     from tsql_translator import tsql
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_final
     from sqlglot import exp
     rc = tsql.Context(target="oracle", mode="read", schema=None, options=tsql.Options())
     seen = []
     state = type("RC", (), {"oracle": True, "postgres": False, "data": {},
                             "refuse": lambda self, rid, node=None, detail=None, **kw: seen.append((rid, detail))})()
     tree = exp.select(exp.TryCast(this=exp.column("x"), to=exp.DataType.build("NUMBER(5, 2)", dialect="oracle")))
-    tsql_expr.final_cast_check(tree, state)
+    tsql_final.final_cast_check(tree, state)
     env.check("final_cast_check refuses a TRY_CAST on Oracle", any(r == "R25" and "TRY_CAST or TRY_CONVERT reached the Oracle generator" in (d or "")
                                                                 for r, d in seen), seen or rc)
 
@@ -164,11 +158,8 @@ def real_write_entry(env):
     real is a pair of the bounds cut (``_bounds_pair``): with the required cells its CAST and TRY_CAST entries are
     certified by them, and each entry of another syntax class is refused until its own evidence is complete; the
     committed table refuses the write entry on both targets."""
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
     from tsql_translator import tsql_convert
-    import tsql_read_cast_matrix as matrix
+    matrix = tool("tsql_read_cast_matrix")
     env.check("generator: float to real is a pair of the bounds cut", matrix._bounds_pair("float", "real", tsql_convert)
               and not matrix._bounds_pair("real", "real", tsql_convert))
     entry = tsql_convert.lookup("float", "real", "postgres", "write", "assign", shape="expression")
@@ -177,7 +168,7 @@ def real_write_entry(env):
     for target in ("oracle", "postgres"):
         result = env.translate("UPDATE w_edge SET e_real = e_flt * 2", target, mode="write")
         env.check("%s: a float written into a real column has the Msg 232 range guard of the finalizer" % target,
-                  result.ok and "3.4028235677973366E38" in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and "3.4028235677973366E38" in sql_of(result), result.refusal or result.sql)
 
 
 KIND_REFUSED = (
@@ -220,10 +211,9 @@ KIND_ACCEPTED = (
 
 
 def argument_kind_errors(env):
-    """Finish, sibling rows bitform-05, bitform-15, FLOATARG-04, FLOATARG-07, FLOATARG-12, MISS-04, FN-07,
-    FN-09, SIB-06 and SIB-08 (``_argument_kind_errors``; each refused form raises its message on SQL Server 2022
-    with a bit, float, real, money or decimal value as listed, where both targets returned rows; each accepted form
-    returns rows on SQL Server)."""
+    """The argument kinds that SQL Server rejects (``_argument_kind_errors``; each refused form raises its message on
+    SQL Server 2022 with a bit, float, real, money or decimal value as listed, where both targets returned rows; each
+    accepted form returns rows on SQL Server)."""
     for text, number in KIND_REFUSED:
         for target in ("oracle", "postgres"):
             result = env.translate(text, target)
@@ -255,27 +245,25 @@ PARAMETER_CASES = (
 
 
 def int_float_parameters(env):
-    """Finish, sibling rows FLOATARG-07, FN-07, FN-09, FN-12, MISS-04, bitform-04, bitform-15, missed-01,
-    FX-11 and MX-01 (``int_parameter_casts``): SQL Server converts a bit, float, decimal or money value of an int
-    parameter to int, and a bit, int, decimal or money value of a float
-    function to float (EXP(300) is 1.9424263952412558E130, EXP(unit_price) and SIN(unit_price) give the binary64
-    bits; PostgreSQL had no form of these functions for a double or a boolean, Oracle rounded a FROMPARTS part and
-    computed EXP in NUMBER)."""
+    """The int and float parameters (``int_parameter_casts``): SQL Server converts a bit, float, decimal or money
+    value of an int parameter to int, and a bit, int, decimal or money value of a float function to float (EXP(300) is
+    1.9424263952412558E130, EXP(unit_price) and SIN(unit_price) give the binary64 bits; PostgreSQL had no form of
+    these functions for a double or a boolean, Oracle rounded a FROMPARTS part and computed EXP in NUMBER)."""
     for text, target, needle in PARAMETER_CASES:
         result = env.translate(text, target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: %s has %s" % (target, text[:60], needle), result.ok and needle.upper() in sql.upper(),
                   result.refusal or sql[:300])
 
 
 def log_forms(env):
-    """Finish, FLOATARG-05 and FLOATARG-06: Oracle LOG10 of exactly 1 is 0 (the NUMBER sum left -6E-38;
+    """Oracle LOG10 of exactly 1 is 0 (the NUMBER sum left -6E-38;
     SQL Server gives 0, measured for 1E0, a float variable 1, the int 1 and rating / rating), and a LOG10 or a
     LOG(x, b) written into a column keeps its slot mark (``keep_slot``; the coverage check refused 'an INSERT value
     for column e_flt' on both targets). A bit argument of LOG10 is converted to float (PostgreSQL had no boolean
     form)."""
     result = env.translate("SELECT LOG10(e_flt) AS v FROM w_edge", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: LOG10(x) is 0 for x = 1", result.ok and "WHEN E_FLT = 1 THEN 0" in sql, result.refusal or sql)
     for text in ("INSERT INTO w_edge (id, e_flt) VALUES (916, LOG10(100E0))",
                  "INSERT INTO w_edge (id, e_flt) SELECT 917, LOG(rating, 2) FROM products",
@@ -284,7 +272,7 @@ def log_forms(env):
             result = env.translate(text, target, mode="write")
             env.check("%s: %s translates" % (target, text[:60]), result.ok, result.refusal)
     result = env.translate("SELECT LOG10(is_active) FROM customers", "postgres")
-    env.check("postgres: LOG10 of a bit takes its float", result.ok and "DOUBLE PRECISION" in _flat(result.sql),
+    env.check("postgres: LOG10 of a bit takes its float", result.ok and "DOUBLE PRECISION" in sql_of(result),
               result.refusal or result.sql)
 
 
@@ -297,12 +285,12 @@ def stdev_sums(env):
    
     (``pg_underflow_tree``)."""
     result = env.translate("SELECT STDEV(rating) AS v FROM products", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: STDEV(float) is the SUM and COUNT formula", result.ok and "CASE WHEN COUNT(rating) > 1 THEN "
               "SQRT( CASE WHEN ( SUM( ( rating * CASE WHEN LN(NULLIF(ABS(rating), 0)) + LN(NULLIF(ABS(rating), 0)) <"
               in sql and "/ COUNT(rating) ) < 0 THEN 0" in sql, result.refusal or sql)
     result = env.translate("SELECT VARP(rating) AS v FROM products", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: VARP(float) divides by COUNT and is NULL for no row", result.ok and
               "CASE WHEN COUNT(rating) > 0 THEN" in sql and "/ COUNT(rating) END END" in sql, result.refusal or sql)
     result = env.translate("SELECT STDEV(rating) AS v FROM products", "oracle")

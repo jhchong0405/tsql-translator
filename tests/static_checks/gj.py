@@ -1,15 +1,9 @@
-"""Static checks of group gj (no engine, no database).
+"""Static checks of the scalar functions and the constant folds: the forms that SQL Server rejects for every value,
+float and integer functions (DEGREES, ROUND, CEILING), the text of a number argument, the float exit of an aggregate,
+and the float constants of variables. No engine, no database.
 """
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _refused(result, needle=""):
-    return not result.ok and result.refusal.id == "R25" and needle in result.refusal.message \
-        and "internal" not in result.refusal.message
-
+from .helpers import refused, sql_of
 
 STATIC_REFUSALS = (
     ("SELECT customer_id FROM customers WHERE is_active", "Msg 4145"),
@@ -55,14 +49,14 @@ def static_errors(env):
     for text, msg in STATIC_REFUSALS:
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s is R25 (%s)" % (target, text, msg), _refused(result, msg),
+            env.check("%s: %s is R25 (%s)" % (target, text, msg), refused(result, msg),
                       result.refusal or result.sql)
     for text in STATIC_KEPT:
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s translates" % (target, text), result.ok, result.refusal)
     result = env.translate("DELETE FROM customers WHERE is_active", "postgres", mode="write")
-    env.check("postgres: DELETE .. WHERE <bit column> is R25 (Msg 4145)", _refused(result, "Msg 4145"),
+    env.check("postgres: DELETE .. WHERE <bit column> is R25 (Msg 4145)", refused(result, "Msg 4145"),
               result.refusal or result.sql)
 
 
@@ -93,19 +87,19 @@ def float_functions(env):
     the select of CREATE VIEW is guarded."""
     for text, target, needles in FLOAT_NEEDLES:
         result = env.translate(text, target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: %s has %s" % (target, text, " and ".join(needles)), result.ok and all(n in sql for n in needles),
                   result.refusal or sql[:400])
     result = env.translate("SELECT SQRT(-1E0) * 2 AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: SQRT(-1E0) * 2 guards the SQRT inside the guard of the product (Msg 3623 first)",
               result.ok and sql.count("IS NAN") >= 2 and sql.index("LN(LENGTH('x') * 0)") < sql.index("NUMBER(1)"),
               result.refusal or sql[:400])
     result = env.translate("CREATE VIEW v_r AS SELECT rating * 1E308 AS r FROM products", "oracle", mode="write")
-    env.check("oracle: the select of CREATE VIEW is guarded", result.ok and "IS INFINITE" in _flat(result.sql),
+    env.check("oracle: the select of CREATE VIEW is guarded", result.ok and "IS INFINITE" in sql_of(result),
               result.refusal or result.sql)
     result = env.translate("SELECT COT(RAND()) AS v", "postgres")
-    env.check("postgres: COT of a value that is new at each evaluation is R25", _refused(result, "COT"),
+    env.check("postgres: COT of a value that is new at each evaluation is R25", refused(result, "COT"),
               result.refusal or result.sql)
 
 
@@ -129,26 +123,20 @@ def text_arguments(env):
     for text in ("SELECT LTRIM(CAST('13:45' AS time)) AS v", "SELECT UPPER(SYSDATETIMEOFFSET()) AS v"):
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s is R25" % (target, text), _refused(result, "varchar text"), result.refusal or result.sql)
+            env.check("%s: %s is R25" % (target, text), refused(result, "varchar text"), result.refusal or result.sql)
 
 
 def float_int_edges(env):
     """A float literal converts to an int type by its binary64 value (255.99999999999999E0 is 256.0: CAST AS tinyint
-    raises Msg 232, TRY_CAST is NULL; 9223372036854775807E0 is 2^63, past bigint), not by the decimal of its text
-    (siblings FN-04, SIB-04)."""
-    from tsql_translator import tsql_expr
-    env.check("_binary_number reads 255.99999999999999E0 as 256",
-              tsql_expr._binary_number(tsql_expr.exp.Literal.number("255.99999999999999E0"),
-                                       tsql_expr.build_type("float")) == 256)
+    raises Msg 232, TRY_CAST is NULL; 9223372036854775807E0 is 2^63, past bigint), not by the decimal of its text."""
     for text, needle in (("SELECT TRY_CAST(255.99999999999999E0 AS TINYINT) AS v", "NULL"),
                          ("SELECT CAST(255.99999999999999E0 AS TINYINT) AS v", "LENGTH("),
-                         ("SELECT CAST(9223372036854775807E0 AS BIGINT) AS v", None)):
+                         ("SELECT CAST(9223372036854775807E0 AS BIGINT) AS v", "LENGTH(")):
         for target in env.targets:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
-            ok = result.ok and (needle is None and ("LENGTH(" in sql or target == "postgres")
-                                or needle is not None and needle in sql)
-            env.check("%s: %s reads the binary value" % (target, text), ok, result.refusal or sql[:300])
+            sql = sql_of(result) if result.ok else ""
+            env.check("%s: %s reads the binary value" % (target, text), result.ok and needle in sql,
+                      result.refusal or sql[:300])
 
 
 def review_1c(env):
@@ -159,20 +147,20 @@ def review_1c(env):
     no LOG10); (8) LOG(NULL, b) and LOG(x, NULL) are NULL on PostgreSQL before a domain check reads the other
     argument."""
     result = env.translate("SELECT SUM(CASE WHEN 1E0 = 1 THEN 1.0 ELSE 0.0 END) / 3 AS v", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: a decimal SUM with a float in its condition has no float guard",
               result.ok and "IS NAN" not in sql and "TRUNC(" in sql, result.refusal or sql)
     result = env.translate("SELECT SUM(rating) / 3 AS v FROM products", "oracle")
-    env.check("oracle: a float SUM keeps its guard", result.ok and "IS INFINITE" in _flat(result.sql),
+    env.check("oracle: a float SUM keeps its guard", result.ok and "IS INFINITE" in sql_of(result),
               result.refusal or result.sql)
     for target, needle in (("oracle", "1e-310D"), ("postgres", "1e-310 AS DOUBLE PRECISION")):
         result = env.translate("DECLARE @f float = 1E-300 * 1E-10; SELECT @f AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a computed subnormal value is kept" % target,
                   result.ok and (needle in sql or "0." + "0" * 300 in sql) and "0E0" not in sql,
                   result.refusal or sql[:200])
         result = env.translate("DECLARE @f float = 1E-310; SELECT @f AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a subnormal literal of a DECLARE is 0" % target,
                   result.ok and "1e-310" not in sql.lower() and "0001" not in sql, result.refusal or sql[:200])
     result = env.translate("SELECT LOG10(LOG10(100E0)) AS v", "oracle")
@@ -182,7 +170,7 @@ def review_1c(env):
     env.check("postgres: nested LOG(x, b) leaves no LOG of two arguments", result.ok and "LOG(" not in result.sql,
               result.refusal or result.sql)
     result = env.translate("SELECT LOG(rating, 1) AS v FROM products", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: LOG(x, b) tests x and b for NULL before the base 1 fault",
               result.ok and sql.count("IS NULL THEN NULL") >= 2, result.refusal or sql)
 
@@ -201,12 +189,12 @@ def derived_bit_form(env):
     and boolean); a derived bit column stays boolean."""
     for text in DERIVED_BITS:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s keeps the integer form" % text,
                   result.ok and "TRUE" not in sql and "BOOLEAN" not in sql, result.refusal or sql)
     result = env.translate("DECLARE @b bit = 1; SELECT COALESCE(d.b, @b) AS v FROM (SELECT is_active AS b FROM "
                            "customers) AS d", "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: a derived bit column with a bit variable takes the boolean form",
               result.ok and "TRUE" in sql, result.refusal or sql)
 
@@ -222,9 +210,9 @@ V01_FLOATS = (
 def v01_float_fold(env):
     """V01 folds a float constant in binary64 as SQL Server computes it (0.1 + 0.2 is 0.30000000000000004, also when
     0.1 is the value of a float variable; it folded the exact decimal 0.3), and a real variable keeps 24 bits
-    (16777217 is 16777216) and raises Msg 232 past the range of real; an overflow of the fold is R25 (Msg 8115)
-    (siblings FX-04, MX-02, FX-06, FX-13). PostgreSQL keeps the SET of a variable that reads another as its own
-    double precision arithmetic, which SQL Server's is."""
+    (16777217 is 16777216) and raises Msg 232 past the range of real; an overflow of the fold is R25 (Msg 8115).
+    PostgreSQL keeps the SET of a variable that reads another as its own double precision arithmetic, which SQL
+    Server's is."""
     for text, needle, targets in V01_FLOATS:
         for target in targets:
             result = env.translate(text, target)
@@ -235,7 +223,7 @@ def v01_float_fold(env):
                                 ("oracle",))):
         for target in targets:
             result = env.translate(text, target)
-            env.check("%s: %s is R25 (%s)" % (target, text, msg), _refused(result, msg), result.refusal or result.sql)
+            env.check("%s: %s is R25 (%s)" % (target, text, msg), refused(result, msg), result.refusal or result.sql)
 
 
 def int_functions(env):
@@ -244,26 +232,24 @@ def int_functions(env):
     for text in ("SELECT CEILING(7) / 2 AS v", "SELECT FLOOR(qty_on_hand) / 2 AS v FROM products",
                  "SELECT SIGN(-7) * 5 / 2 AS v", "SELECT ROUND(7, 0) / 2 AS v"):
         result = env.translate(text, "postgres")
-        env.check("postgres: %s keeps the integer type" % text, result.ok and "AS INT)" in _flat(result.sql),
+        env.check("postgres: %s keeps the integer type" % text, result.ok and "AS INT)" in sql_of(result),
                   result.refusal or result.sql)
     result = env.translate("SELECT ROUND(qty_on_hand, -1) AS v FROM products", "oracle")
     env.check("oracle: ROUND of an int has the int range", result.ok and "BETWEEN -2147483648 AND 2147483647"
-              in _flat(result.sql), result.refusal or result.sql)
+              in sql_of(result), result.refusal or result.sql)
 
 
 def pivot_aggregate(env):
-    """Oracle takes only a bare aggregate in PIVOT: the float exit leaves a PIVOT aggregate alone. MX-03: a float
-aggregate takes the CASE form, whose
-    cells the float exit guards
-    result that SQL Server 2022 gives."""
+    """Oracle takes only a bare aggregate in PIVOT: the float exit leaves a PIVOT aggregate alone. A float aggregate
+    takes the CASE form, whose cells the float exit guards result that SQL Server 2022 gives."""
     result = env.translate("SELECT * FROM (SELECT parent_id, product_id, rating FROM products) s PIVOT (SUM(rating) "
                            "FOR parent_id IN ([1],[2])) p", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: a float PIVOT SUM has no guard inside PIVOT", result.ok and "PIVOT(" not in sql
               and "IS INFINITE" in sql, result.refusal or sql)
     result = env.translate("SELECT [1] AS a FROM (SELECT 1 AS k, x FROM (VALUES (1.7E308),(1.7E308)) AS v(x)) AS s "
                            "PIVOT (SUM(x) FOR k IN ([1])) AS p", "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     cell = "SUM(CASE WHEN k = 1 THEN x END)"
     env.check("oracle: the cell of a float PIVOT SUM past the float range raises as SQL Server ("
               "measured on SQL Server 2022: Msg 8115)", result.ok and "PIVOT(" not in sql

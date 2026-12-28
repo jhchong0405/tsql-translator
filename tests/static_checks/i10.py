@@ -1,20 +1,20 @@
-"""Static checks of group i10 (no engine, no database).
+"""Static checks of the function names of SQL Server and of the names that a target may get (no engine, no database).
 
 * ``measured_names``: the constants of ``tsql_dialects`` (``SQLSERVER_FUNCTIONS``, ``SQLSERVER_ODBC_FUNCTIONS``,
   ``SQLSERVER_NILADIC``, ``SQLSERVER_WORDS``, ``SQLSERVER_ERRORS``) equal the measurement, and the measurement holds
   every name that the TsqlX parser reads as a function in each of its name spaces (a SQLGlot upgrade with a new
   function name fails here until the name is measured).
 * ``written_marks``: the parser keeps the name that the user wrote on the function node (NVL is a COALESCE node,
-  LENGTH a LEN node, a window keeps the mark on its function), with its name space (a call, a delimited name, the
-  ODBC escape ``{fn ..}``, a niladic keyword, a no-paren word); a schema-qualified call, a ``::`` method, a method
-  of a column and the subquery predicates EXISTS and ANY carry no mark.
+  LENGTH a LEN node, a window keeps the mark on its function), with its name space (a call, a delimited name, the ODBC
+  escape ``{fn ..}``, a niladic keyword, a no-paren word); a schema-qualified call, a ``::`` method, a method of a
+  column and the subquery predicates EXISTS and ANY carry no mark.
 * ``not_sqlserver_refused``: a call that SQL Server does not have is refused on both targets (R25 with the SQL Server
-  error, not internal): the names of a function scan (SUBSTR, NVL, LENGTH, INSTR, STRPOS, CEIL,
-  INITCAP, REPEAT, MOD, CHR, GEN_RANDOM_UUID, BITAND, LISTAGG, REGEXP_LIKE, UNISTR) and the siblings of the same root
-  (POSITION, EXTRACT, DATE(..), INSERT(..), a scalar STRING_SPLIT, CURRENT_TIMESTAMP(), [LEN](..), ``{fn NVL(..)}``,
-  CURRENT_DATE, CONTAINS); measured on SQL Server 2022 (Msg 195, 156 or 102), the targets gave a value.
-  The names that the pre-pass writes (TSQLX_FORMAT of D18, TSQL_XML_VALUE of S14) are refused when the user wrote
-  them (Msg 195 on SQL Server; before, TSQLX_FORMAT translated as FORMAT).
+  error, not internal): the names of a function scan (SUBSTR, NVL, LENGTH, INSTR, STRPOS, CEIL, INITCAP, REPEAT, MOD,
+  CHR, GEN_RANDOM_UUID, BITAND, LISTAGG, REGEXP_LIKE, UNISTR) and the siblings of the same root (POSITION, EXTRACT,
+  DATE(..), INSERT(..), a scalar STRING_SPLIT, CURRENT_TIMESTAMP(), [LEN](..), ``{fn NVL(..)}``, CURRENT_DATE,
+  CONTAINS); measured on SQL Server 2022 (Msg 195, 156 or 102), the targets gave a value. The names that the pre-pass
+  writes (TSQLX_FORMAT of D18, TSQL_XML_VALUE of S14) are refused when the user wrote them (Msg 195 on SQL Server;
+  before, TSQLX_FORMAT translated as FORMAT).
 * ``strict_whitelist``: the pass-through names of each target (``tsql_owner.FINAL_FUNCTIONS``) are T-SQL names; the
   names that the rules write are the separate list ``RULE_FUNCTIONS``, which the final check reads only for a user
   call that a rule renamed; with the P5 name check switched off, the final check still refuses BITAND, LISTAGG and
@@ -22,25 +22,18 @@
 * ``oracle_niladic_columns``: a column or an alias named SYSTIMESTAMP, LOCALTIMESTAMP, CURRENT_DATE,
   CURRENT_TIMESTAMP, DBTIMEZONE, SESSIONTIMEZONE or ORA_ROWSCN is quoted on Oracle (measured on Oracle: unquoted, the
   name is the Oracle function even where the source has such a column; SQL Server reads the column or raises Msg 207).
-* ``sqlserver_kept``: no call of the GA function catalogue and no common T-SQL form (a table-valued function in FROM
-  and APPLY, ``{fn LCASE(..)}``, CURRENT_TIMESTAMP, EXISTS, ANY, CASE, a schema-qualified user function, a FORMAT
-  date pattern, the FOR XML PATH .value idiom) is refused with the new reason.
+* ``sqlserver_kept``: no call of the function catalogue (``ga.FUNCTIONS``) and no common T-SQL form (a table-valued function in FROM
+  and APPLY, ``{fn LCASE(..)}``, CURRENT_TIMESTAMP, EXISTS, ANY, CASE, a schema-qualified user function, a FORMAT date
+  pattern, the FOR XML PATH .value idiom) is refused with the new reason.
 """
 
-import importlib
 import json
-import sys
 
 from sqlglot import exp
 
+from .helpers import tool
+
 NEEDLES = ("SQL Server has no ", "SQL Server reads the delimited name", "is the full-text predicate of SQL Server")
-
-
-def _module(env, folder, name):
-    path = str(env.tool_dir / folder)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module(name)
 
 
 def _new_refusal(result):
@@ -50,7 +43,7 @@ def _new_refusal(result):
 
 def measured_names(env):
     from tsql_translator import tsql_dialects
-    names = _module(env, "tools", "tsql_sqlserver_names")
+    names = tool("tsql_sqlserver_names")
     doc = json.loads((env.tool_dir / "tools" / "tsql_sqlserver_names.json").read_text(encoding="utf-8"))
     env.check("the measurement is of SQL Server 2022 (16.x)", doc["meta"].get("server", "").startswith("SQL Server 16."),
               doc["meta"])
@@ -162,13 +155,13 @@ KEPT = (
 
 
 def sqlserver_kept(env):
-    from tsql_translator import tsql_dates
+    from tsql_translator import tsql_date_parse
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_strings
     env.check("the names that the pre-pass writes (D18 FORMAT, S14 XML .value) are PREPASS_FUNCTIONS",
-              {tsql_dates.FORMAT_NAME, tsql_expr.XML_VALUE} <= tsql_dialects.PREPASS_FUNCTIONS,
+              {tsql_date_parse.FORMAT_NAME, tsql_strings.XML_VALUE} <= tsql_dialects.PREPASS_FUNCTIONS,
               sorted(tsql_dialects.PREPASS_FUNCTIONS))
-    owner_scan = importlib.import_module("static_checks.owner_scan")
+    from . import owner_scan
     calls, _ = owner_scan._ga_lists(env.tool_dir)
     refused = []
     for call in calls:
@@ -176,7 +169,7 @@ def sqlserver_kept(env):
             result = env.translate("SELECT %s AS k FROM w_matrix" % call, target)
             if _new_refusal(result):
                 refused.append((target, call, result.refusal.message[:100]))
-    env.check("no call of the GA function catalogue is refused as a name that SQL Server does not have (%d calls)"
+    env.check("no call of the function catalogue is refused as a name that SQL Server does not have (%d calls)"
               % len(calls), not refused, refused)
     refused = []
     for text in KEPT:
@@ -203,7 +196,7 @@ class _Context:
 def strict_whitelist(env):
     import sqlglot
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_final
     from tsql_translator import tsql_owner
     for target in env.targets:
         final = set(tsql_owner.FINAL_FUNCTIONS.get(target, ()))
@@ -214,21 +207,16 @@ def strict_whitelist(env):
         env.check("the names that the rules write for %s (SUBSTR, INSTR, NVL ..) are RULE_FUNCTIONS, not pass-through "
                   "names" % target, {"SUBSTR", "INSTR", "NVL"} <= written and not (written & final),
                   (sorted(written), sorted(written & final)))
-    saved = tsql_dialects.sqlserver_has
-    try:
-        tsql_dialects.sqlserver_has = lambda space, name: True
-        passed = []
+    passed = []
+    with env.patched("sqlserver_has", lambda space, name: True):
         for text in LAYER_TWO:
             for target in env.targets:
                 result = env.translate(text, target)
                 if result.ok or WHITELIST_NEEDLE not in result.refusal.message:
                     passed.append((target, text[7:50], " ".join(result.sql.split())[:80] if result.ok
                                    else result.refusal.message[:100]))
-        env.check("without the P5 name check the strict whitelist still refuses a call of a name that only the rules "
-                  "write and that SQLGlot keeps as written (BITAND, LISTAGG, UNISTR) on both targets", not passed,
-                  passed)
-    finally:
-        tsql_dialects.sqlserver_has = saved
+    env.check("without the P5 name check the strict whitelist still refuses a call of a name that only the rules "
+              "write and that SQLGlot keeps as written (BITAND, LISTAGG, UNISTR) on both targets", not passed, passed)
     cases = []
     for target in env.targets:
         for text, rename, expected in (("SELECT BITAND(6, 3) AS v", None, False),
@@ -240,7 +228,7 @@ def strict_whitelist(env):
             if rename:
                 node.set("this", rename)
             rc = _Context(target)
-            tsql_expr._final_class(node, rc)
+            tsql_final._final_class(node, rc)
             if (not rc.refused) != expected:
                 cases.append((target, text[7:40], rename, rc.refused))
     env.check("the final check reads FINAL_FUNCTIONS for a call as the user wrote it and RULE_FUNCTIONS for a call "

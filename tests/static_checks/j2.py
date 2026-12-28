@@ -1,30 +1,23 @@
-"""Static checks of group j2 (no engine, no database).
+"""Static checks of two exceptions of the tools: a planned write with a parameter domain, and the two slow cases of
+the performance report (no engine, no database).
 
-* ``planned_param_domain``: ``_planned_write_cut`` (tools/tsql_read_cast_matrix.py) checks every "assign"
-  entry of a planned pair against the write set, also an entry of ``--allow-base`` with a ``param_domain`` (the
-  committed table holds such entries, for example decimal into real, postgres, shape column, ``required:186``). With
-  no write cell of the shape measured, or with a failing one, the entry is refused; with complete write keys it
-  certifies again from the current cells.
-* ``plus1000_exception``: two accepted exceptions of the one-case rule of the perf lanes
-  (tools/tsql_perf_lanes.py) keeps 300 ms for every case and 20 ms for the p95 rule; the two declared exceptions are
-  corpus cases: plus1000 (dml/mx_deep_plus1000) with 500 ms on each target (501 ms fails, 400 ms passes) and
-  union1000x2 (dml/mx_deep_union1000x2) with 400 ms on each target (401 ms fails, 350 ms passes); another case
-  at 301 ms fails and at 300 ms passes.
+* ``planned_param_domain``: ``_planned_write_cut`` (tools/tsql_read_cast_matrix.py) checks every "assign" entry of a
+  planned pair against the write set, also an entry of ``--allow-base`` with a ``param_domain`` (the committed table
+  holds such entries, for example decimal into real, postgres, shape column, ``required:186``). With no write cell of
+  the shape measured, or with a failing one, the entry is refused; with complete write keys it certifies again from
+  the current cells.
+* ``plus1000_exception``: two accepted exceptions of the one-case rule of the perf lanes (tools/tsql_perf_lanes.py)
+  keeps 300 ms for every case and 20 ms for the p95 rule; the two declared exceptions are corpus cases: plus1000
+  (dml/mx_deep_plus1000) with 500 ms on each target (501 ms fails, 400 ms passes) and union1000x2
+  (dml/mx_deep_union1000x2) with 400 ms on each target (401 ms fails, 350 ms passes); another case at 301 ms fails and
+  at 300 ms passes.
 """
-import importlib
-import sys
-
-
-def _reads(env):
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module("tsql_read_cast_matrix")
+from .helpers import tool
 
 
 def planned_param_domain(env):
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     from .gq import _measured, _table
     source, target = "decimal", "real"
     writes = [c for c in reads.required_write_cells() if tc.type_family(tc.type_key(c["source_type"])) == source
@@ -60,10 +53,7 @@ def planned_param_domain(env):
 
 def plus1000_exception(env):
     import json
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    perf = importlib.import_module("tsql_perf_lanes")
+    perf = tool("tsql_perf_lanes")
     plus, union = "dml/mx_deep_plus1000", "dml/mx_deep_union1000x2"
     other = "dml/mx_deep_rows1000"
     with open(env.tool_dir / "tests" / "tsql_corpus" / "dml.json", encoding="utf-8") as handle:

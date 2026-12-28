@@ -5,9 +5,9 @@ function names that plain SQLGlot maps to a lossy node (GETDATE and SYSDATETIME 
 DATENAME becomes a format string, PARSE does not parse) as ``exp.Anonymous`` nodes with ``meta["tsql"]`` set to
 the upper-case name, so that the rule modules see the exact function (``tsql_base.tsql_name(node)``). A node that
 no rule rewrites is generated as written and the target engine rejects it: never a silent change. Every function
-node that the user wrote without a schema keeps the written name space and name in ``meta[WRITTEN]`` (finish part
-1i, G10): the parser reads NVL as COALESCE and LENGTH as LEN, and the refuse scan P5 refuses each written name that
-SQL Server does not have (``SQLSERVER_FUNCTIONS`` and the other measured names, ``sqlserver_refusal``).
+node that the user wrote without a schema keeps the written name space and name in ``meta[WRITTEN]``: the parser reads
+NVL as COALESCE and LENGTH as LEN, and the refuse scan P5 refuses each written name that SQL Server does not have
+(``SQLSERVER_FUNCTIONS`` and the other measured names, ``sqlserver_refusal``).
 
 The names that SQL Server 2022 CU26 has were measured on the engine. A
 call ``NAME(..)`` of a name outside ``SQLSERVER_FUNCTIONS`` raises on SQL Server: Msg 195 ("'NVL' is not a recognized
@@ -15,7 +15,7 @@ built-in function name"), or the number of ``SQLSERVER_ERRORS`` for a keyword. `
 of the ODBC escape ``{fn NAME(..)}``; ``SQLSERVER_NILADIC``: the keywords of the niladic function tokens that SQL
 Server has (CURRENT_DATE and CURRENT_TIME are keywords that it does not have); ``SQLSERVER_WORDS``: the words of the
 no-paren function parsers that are T-SQL (CASE, NEXT VALUE FOR, ``= ANY (..)``). ``PREPASS_FUNCTIONS``: the names
-that the pre-pass P2 writes into the text (``tsql_dates.FORMAT_NAME`` of D18, ``tsql_expr.XML_VALUE`` of S14), a
+that the pre-pass P2 writes into the text (``tsql_date_parse.FORMAT_NAME`` of D18, ``tsql_strings.XML_VALUE`` of S14), a
 rule's names, which P2 refuses when the user wrote them.
 
 The parser also keeps the written argument count of each call:
@@ -42,7 +42,11 @@ and add:
   False`` and ``VALUES_AS_TABLE = False``. SQLGlot drops the INTO of a SELECT INTO when ``SUPPORTS_SELECT_INTO`` is
   False; here that raises an unsupported error instead (M16 turns SELECT INTO into CREATE TABLE AS before the
   generator runs).
+
+Steps P2 to P15: see ``tsql.py``.
 """
+
+import re
 
 from sqlglot import exp
 from sqlglot.dialects.oracle import Oracle
@@ -65,6 +69,16 @@ def kept(name, args):
 
 def _kept_builder(name):
     return lambda args: kept(name, args)
+
+
+def _build_json_value(args):
+    return exp.JSONExtractScalar(this=args[0], expression=args[1]) if len(args) == 2 else kept("JSON_VALUE", args)
+
+
+def _build_square(args):
+    node = TSQL.Parser.FUNCTIONS["SQUARE"](args)
+    node.meta["tsql"] = "SQUARE"
+    return node
 
 
 def _parse_datename(self):
@@ -261,9 +275,82 @@ SQLSERVER_ODBC_EQUAL = frozenset({
     "SIGN", "SIN", "SOUNDEX", "SQRT", "TAN", "UCASE", "YEAR"
 })
 PREPASS_FUNCTIONS = frozenset({"TSQLX_FORMAT", "TSQL_XML_VALUE"})
+MONEY_SIGNS = "\u00a2\u00a3\u00a4\u00a5\u09f2\u09f3\u0e3f\u17db%s\ufdfc\ufe69\uff04\uffe0\uffe1\uffe5\uffe6" % "".join(
+    map(chr, range(0x20A0, 0x20B2)))
+MONEY_START = re.compile(r"\$(?![^\W\d])|[%s]" % MONEY_SIGNS)
+MONEY_DIGITS = re.compile("[$%s][0-9]*" % MONEY_SIGNS)
+MONEY_SIGN_AFTER = frozenset({
+    TokenType.L_PAREN, TokenType.COMMA, TokenType.EQ, TokenType.NEQ, TokenType.LT, TokenType.GT, TokenType.LTE,
+    TokenType.GTE, TokenType.PLUS, TokenType.DASH, TokenType.STAR, TokenType.SLASH, TokenType.MOD, TokenType.AMP,
+    TokenType.PIPE, TokenType.CARET, TokenType.TILDE, TokenType.SELECT, TokenType.DISTINCT, TokenType.ALL,
+    TokenType.CASE, TokenType.WHEN, TokenType.THEN, TokenType.ELSE, TokenType.AND, TokenType.OR, TokenType.NOT,
+    TokenType.BETWEEN, TokenType.DEFAULT})
+TYPE_WORD = re.compile(r"\w+")
 WRITTEN = "tsql_written"
 WRITTEN_ARGS = "tsql_written_args"
-CALL_WRAPPERS = (exp.Window, exp.WithinGroup, exp.Filter, exp.IgnoreNulls, exp.RespectNulls)
+QUERY_START = "tsql_query_start"
+ODBC_LITERAL = "tsql_odbc_literal"
+WINDOW_WRAPPERS = (exp.WithinGroup, exp.Filter, exp.IgnoreNulls, exp.RespectNulls)
+CALL_WRAPPERS = (exp.Window,) + WINDOW_WRAPPERS
+
+
+def money_start(tokens, i):
+    tok = tokens[i]
+    return tok.token_type == TokenType.VAR and MONEY_START.match(tok.text) is not None and not (
+        i and tokens[i - 1].token_type == TokenType.PARAMETER and tokens[i - 1].end + 1 == tok.start)
+
+
+def _joined(tokens, i, kind):
+    return i < len(tokens) and tokens[i].token_type == kind and tokens[i].start == tokens[i - 1].end + 1
+
+
+def money_end(tokens, i, text):
+    digits = len(tokens[i].text) > 1
+    if not MONEY_DIGITS.fullmatch(tokens[i].text):
+        return None
+    if not digits and (not i or tokens[i - 1].token_type not in MONEY_SIGN_AFTER):
+        return None
+    if not digits and i + 1 < len(tokens) and tokens[i + 1].token_type in (TokenType.DASH, TokenType.PLUS):
+        if text[tokens[i].end + 1:tokens[i + 1].start].strip(" \t"):
+            return None
+        if _joined(tokens, i + 2, TokenType.NUMBER) and re.fullmatch(r"[0-9]+(\.[0-9]*)?", tokens[i + 2].text):
+            return i + 2
+        return i + 3 if _joined(tokens, i + 2, TokenType.DOT) and _joined(tokens, i + 3, TokenType.NUMBER) \
+            and re.fullmatch("[0-9]+", tokens[i + 3].text) else None
+    if not digits and (i + 1 == len(tokens) or tokens[i + 1].start > tokens[i].end + 1
+                       or tokens[i + 1].token_type in (TokenType.R_PAREN, TokenType.COMMA, TokenType.SEMICOLON)):
+        return i
+    if not _joined(tokens, i + 1, TokenType.DOT):
+        return i if digits else None
+    if _joined(tokens, i + 2, TokenType.NUMBER):
+        return i + 2 if re.fullmatch("[0-9]+", tokens[i + 2].text) else None
+    return i + 1 if digits else None
+
+
+def matching_paren(tokens, at):
+    """Index of the R_PAREN that closes the L_PAREN at ``at``, or -1."""
+    depth = 0
+    for i in range(at, len(tokens)):
+        if tokens[i].token_type == TokenType.L_PAREN:
+            depth += 1
+        elif tokens[i].token_type == TokenType.R_PAREN:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def clause_end(tokens, at, stops):
+    depth = 0
+    for i in range(at, len(tokens)):
+        kind = tokens[i].token_type
+        if kind == TokenType.L_PAREN:
+            depth += 1
+        elif kind == TokenType.R_PAREN:
+            depth -= 1
+        elif depth == 0 and kind in stops:
+            return i
+    return len(tokens)
 
 
 def _written_kind(parser, optional_parens):
@@ -354,6 +441,35 @@ def written_names(node):
     return list(node.meta.get(WRITTEN) or ()) if node is not None and node.meta else []
 
 
+SQLSERVER_SIGNS = {exp.EQ: "=", exp.NEQ: "<>", exp.GT: ">", exp.GTE: ">=", exp.LT: "<", exp.LTE: "<=", exp.Add: "+",
+                   exp.Sub: "-", exp.Mul: "*", exp.Div: "/", exp.Mod: "%", exp.BitwiseAnd: "&", exp.BitwiseOr: "|",
+                   exp.BitwiseXor: "^"}
+SQLSERVER_FORMS = {exp.Between: "BETWEEN", exp.Case: "CASE", exp.Except: "EXCEPT", exp.If: "IIF", exp.In: "IN",
+                   exp.Intersect: "INTERSECT", exp.Like: "LIKE", exp.NullSafeEQ: "IS NOT DISTINCT FROM",
+                   exp.NullSafeNEQ: "IS DISTINCT FROM", exp.Select: "SELECT", exp.Union: "UNION",
+                   exp.Values: "VALUES"}
+
+
+def source_name(node):
+    written = written_names(node)
+    if written:
+        return written[0][1]
+    if type(node) in SQLSERVER_SIGNS:
+        return "the operator " + SQLSERVER_SIGNS[type(node)]
+    if type(node) in SQLSERVER_FORMS:
+        merged = isinstance(node, exp.SetOperation) and not node.args.get("distinct")
+        return SQLSERVER_FORMS[type(node)] + (" ALL" if merged else "")
+    if isinstance(node, exp.Anonymous):
+        return (node.meta.get("tsql") or node.name or "").upper()
+    if isinstance(node, exp.Func):
+        return node.sql_name()
+    try:
+        text = " ".join(node.sql(dialect="tsql").split())
+    except ValueError:
+        text = ""
+    return (text.split("(")[0].strip() or text or node.key.upper())[:60]
+
+
 def sqlserver_has(space, name):
     """True when SQL Server has the written function ``name`` in the name space ``space`` (``_written_kind``)."""
     if space == "call":
@@ -396,22 +512,114 @@ def sqlserver_refusal(space, name):
 # operand in an exp.Paren, the tree of ``(12 & 7) + 2``. Every rule then sees the tree of the explicit text, in
 # every context.
 LEVEL3_BITWISE = (exp.BitwiseAnd, exp.BitwiseOr, exp.BitwiseXor, exp.BitwiseLeftShift, exp.BitwiseRightShift)
+FOREIGN_OPERATORS = {
+    "==": "write =", "<=>": "write IS NOT DISTINCT FROM", "||": "write + or CONCAT", "&&": "write AND",
+    "??": "write ISNULL or COALESCE", ":=": "write =", "=>": "write =", "->": "write JSON_QUERY",
+    "->>": "write JSON_VALUE", "#>": "write JSON_QUERY", "#>>": "write JSON_VALUE", "~~": "write LIKE",
+    "~~~": "write LIKE", "~~*": "write LIKE", "~*": "write LIKE", "<->": "write the arithmetic",
+    "<<->>": "write the arithmetic", "-|-": "write the comparisons", "&<": "write the comparisons",
+    "&>": "write the comparisons", "|>": "write a derived table", "?::": "write TRY_CAST"}
+FOREIGN_WORDS = {
+    "LIMIT": "write SELECT TOP (n), or ORDER BY .. OFFSET n ROWS FETCH NEXT n ROWS ONLY", "ILIKE": "write LIKE",
+    "RLIKE": "write LIKE or PATINDEX", "REGEXP": "write LIKE or PATINDEX", "GLOB": "write LIKE",
+    "SIMILAR TO": "write LIKE", "OVERLAPS": "write the comparisons", "ISNULL": "write IS NULL",
+    "NOTNULL": "write IS NOT NULL", "DIV": "write / between two integers", "XOR": "write ^",
+    "NATURAL": "write JOIN .. ON", "SEMI": "write WHERE EXISTS (..)", "ANTI": "write WHERE NOT EXISTS (..)",
+    "ASOF": "write OUTER APPLY (SELECT TOP (1) ..)", "STRAIGHT_JOIN": "write INNER JOIN",
+    "FILTER": "write the aggregate of CASE WHEN .. THEN .. END", "QUALIFY": "write a derived table and WHERE",
+    "RETURNING": "write OUTPUT inserted.<column> or deleted.<column>", "RECURSIVE": "write WITH <name> AS",
+    "OVERWRITE": "write DELETE and INSERT", "LATERAL": "write CROSS APPLY or OUTER APPLY",
+    "INTERVAL": "write DATEADD"}
+NOT_NULL = "SQL Server has no operator NOT NULL: write IS NOT NULL"
+IN_LIST = "IN needs a list of values or a subquery in parentheses"
+BETWEEN_AND = "BETWEEN needs two values with AND between them"
+COLON_CAST = "SQL Server has no :: cast: write CAST .. AS <type>"
+NULLS_ORDER = "SQL Server has no NULLS FIRST and no NULLS LAST: order by a CASE WHEN .. IS NULL first"
+ORDERED_ARGUMENT = "a function takes no ORDER BY in its arguments: write WITHIN GROUP (ORDER BY ..)"
+OFFSET_ROWS = "OFFSET needs the word ROWS"
+USING_LIST = "SQL Server has no JOIN .. USING: write ON"
+IF_NOT_EXISTS = "SQL Server has no IF NOT EXISTS in this statement: write the statement without it"
+OR_REPLACE = "SQL Server has no OR REPLACE: write CREATE OR ALTER"
+MISSING_ITEM = ("R49", "a value is missing next to the comma")
+REFUSED_PAIRS = {
+    (TokenType.DISTINCT, TokenType.ON): (
+        "R49", "SQL Server has no DISTINCT ON: write ROW_NUMBER() OVER (PARTITION BY .. ORDER BY ..) = 1"),
+    (TokenType.UNION, TokenType.DISTINCT): ("R49", "SQL Server has no UNION DISTINCT: write UNION"),
+    (TokenType.EXCEPT, TokenType.DISTINCT): ("R49", "SQL Server has no EXCEPT DISTINCT: write EXCEPT"),
+    (TokenType.INTERSECT, TokenType.DISTINCT): ("R49", "SQL Server has no INTERSECT DISTINCT: write INTERSECT"),
+    (TokenType.EXCEPT, TokenType.ALL): ("R49", "SQL Server has no EXCEPT ALL: EXCEPT removes the equal rows"),
+    (TokenType.INTERSECT, TokenType.ALL): ("R49", "SQL Server has no INTERSECT ALL: INTERSECT removes the equal rows"),
+    (TokenType.L_PAREN, TokenType.FROM): ("R49", "a query starts with SELECT"),
+    (TokenType.SELECT, TokenType.COMMA): MISSING_ITEM,
+    (TokenType.L_PAREN, TokenType.COMMA): MISSING_ITEM,
+    **{(TokenType.COMMA, kind): MISSING_ITEM
+       for kind in (TokenType.COMMA, TokenType.FROM, TokenType.WHERE, TokenType.GROUP_BY, TokenType.HAVING,
+                    TokenType.ORDER_BY, TokenType.SEMICOLON, TokenType.R_PAREN, None)}}
+FOREIGN_ARGS = {
+    exp.Star: (("except_", "* EXCEPT (..): list the columns"), ("replace", "* REPLACE (..): list the columns"),
+               ("rename", "* RENAME (..): list the columns"), ("ilike", "* ILIKE ..: list the columns")),
+    exp.Select: (("kind", "SELECT AS VALUE and no SELECT AS STRUCT"),
+                 ("connect", "CONNECT BY: write a recursive WITH")),
+    exp.Cast: (("format", "CAST .. FORMAT: write CONVERT with a style"),),
+    exp.TryCast: (("format", "TRY_CAST .. FORMAT: write TRY_CONVERT with a style"),),
+    exp.Insert: (("alternative", "INSERT OR ..: write MERGE"), ("by_name", "INSERT .. BY NAME: list the columns")),
+    exp.Update: (("order", "UPDATE .. ORDER BY"),),
+    exp.Delete: (("using", "DELETE .. USING: write DELETE <alias> FROM <tables>"),
+                 ("order", "DELETE .. ORDER BY")),
+    exp.Drop: (("cascade", "DROP .. CASCADE"), ("restrict", "DROP .. RESTRICT"), ("purge", "DROP .. PURGE"),
+               ("sync", "DROP .. SYNC"), ("force", "DROP .. FORCE")),
+    exp.TruncateTable: (("option", "TRUNCATE TABLE .. CASCADE and no TRUNCATE TABLE .. RESTRICT"),
+                        ("identity", "TRUNCATE TABLE .. RESTART IDENTITY: TRUNCATE TABLE does it")),
+    exp.Alter: (("exists", "ALTER TABLE IF EXISTS"),),
+    exp.WindowSpec: (("exclude", "EXCLUDE in a window frame"),),
+    exp.Group: (("totals", "GROUP BY .. WITH TOTALS: write GROUP BY ROLLUP (..)"),)}
+OPEN_JOINS = {(TokenType.CROSS, TokenType.JOIN), (TokenType.CROSS, TokenType.APPLY), (TokenType.OUTER, TokenType.APPLY)}
+UNEXPECTED_ON = "this ON belongs to no JOIN (CROSS JOIN, CROSS APPLY and OUTER APPLY take none)"
+
+
+def join_refusal(join):
+    side, kind = join.side, join.kind
+    if join.args.get("directed"):
+        return "SQL Server has no DIRECTED JOIN: write JOIN"
+    if kind == "CROSS":
+        return "SQL Server has no %s CROSS JOIN: write CROSS JOIN" % side
+    if kind == "OUTER" and not side:
+        return "OUTER JOIN needs LEFT, RIGHT or FULL before it"
+    if kind == "INNER" and side:
+        return "SQL Server has no %s INNER JOIN: write %s JOIN or INNER JOIN" % (side, side)
+    if join.args.get("on") is None:
+        return "JOIN needs ON <condition>: only CROSS JOIN and the comma have none"
+    return None
+
+
+PLUS_SIGN = "tsql_plus"
+
+
+def _parse_plus(parser):
+    operand = parser._parse_unary()
+    if isinstance(operand, exp.Expr):
+        operand.meta[PLUS_SIGN] = True
+    return operand
 
 
 class TsqlX(TSQL):
     """T-SQL as the translator reads it."""
 
     class Tokenizer(TSQL.Tokenizer):
-        KEYWORDS = {**TSQL.Tokenizer.KEYWORDS, "!<": TokenType.GTE, "!>": TokenType.LTE}
+        KEYWORDS = {**{word: kind for word, kind in TSQL.Tokenizer.KEYWORDS.items()
+                       if word not in FOREIGN_WORDS or kind in (TokenType.LATERAL, TokenType.INTERVAL)},
+                    "!<": TokenType.GTE, "!>": TokenType.LTE}
 
     class Parser(TSQL.Parser):
-        FUNCTIONS = {**TSQL.Parser.FUNCTIONS, **{name: _kept_builder(name) for name in KEPT_FUNCTIONS}}
+        FUNCTIONS = {**TSQL.Parser.FUNCTIONS, **{name: _kept_builder(name) for name in KEPT_FUNCTIONS},
+                     "SQUARE": _build_square, "JSON_VALUE": _build_json_value}
         FUNCTION_PARSERS = {
             **TSQL.Parser.FUNCTION_PARSERS,
             "DATENAME": _parse_datename,
             "PARSE": _parse_parse("PARSE"),
             "TRY_PARSE": _parse_parse("TRY_PARSE"),
         }
+        UNARY_PARSERS = {**TSQL.Parser.UNARY_PARSERS, TokenType.PLUS: _parse_plus}
         # & ^ | are read by _parse_term with + and - (level 3); _parse_bitwise keeps the operators of other dialects
         LEVEL3 = {**TSQL.Parser.TERM, **TSQL.Parser.BITWISE}
         BITWISE = {}
@@ -430,6 +638,140 @@ class TsqlX(TSQL):
                 if counted is not None:
                     inner.meta[WRITTEN_ARGS] = {**(inner.meta.get(WRITTEN_ARGS) or {}), (space, name): counted}
             return node
+
+        def _parse_types(self, check_func=False, schema=False, allow_identifiers=True, with_collation=False):
+            name = self._curr
+            if allow_identifiers and name.token_type == TokenType.IDENTIFIER and not TYPE_WORD.fullmatch(name.text):
+                self.raise_error("the delimited type name is not one word", name)
+                return exp.DataType(this=exp.DType.UNKNOWN)
+            found = super()._parse_types(check_func=check_func, schema=schema, allow_identifiers=allow_identifiers,
+                                         with_collation=with_collation)
+            if isinstance(found, exp.DataType) and found.this == exp.DType.TEXT and name.text.upper() == "NTEXT":
+                found.meta["tsql_national"] = True
+            return found
+
+        def _parse_primary(self):
+            if self._curr.token_type != TokenType.STRING:
+                return super()._parse_primary()
+            self._advance()
+            return self.PRIMARY_PARSERS[TokenType.STRING](self, self._prev)
+
+        def _parse_string_as_identifier(self):
+            if self._curr.token_type != TokenType.NATIONAL_STRING:
+                return super()._parse_string_as_identifier()
+            self._advance()
+            name = exp.to_identifier(self._prev.text, quoted=True)
+            name.update_positions(self._prev)
+            return name
+
+        def _parse_type(self, parse_interval=True, fallback_to_identifier=False):
+            if fallback_to_identifier:
+                return super()._parse_type(parse_interval, fallback_to_identifier)
+            atom = self._parse_atom()
+            return self._parse_column() if atom is None else atom
+
+        def _parse_declare(self):
+            if self._curr.token_type != TokenType.PARAMETER:
+                return super()._parse_declare()
+            return self.expression(exp.Declare(expressions=self._parse_csv(self._parse_declareitem)))
+
+        def _parse_range(self, this=None):
+            this = super()._parse_range(this)
+            if self._prev.token_type == TokenType.NULL and self._index > 2 \
+                    and self._tokens[self._index - 2].token_type == TokenType.NOT \
+                    and self._tokens[self._index - 3].token_type != TokenType.IS:
+                self.raise_error(NOT_NULL, self._tokens[self._index - 2])
+            return this
+
+        def _parse_in(self, this, alias=False):
+            if self._curr.token_type != TokenType.L_PAREN or self._next.token_type == TokenType.R_PAREN:
+                self.raise_error(IN_LIST, self._prev)
+            return super()._parse_in(this, alias=alias)
+
+        def _parse_between(self, this):
+            word = self._prev
+            low = self._parse_bitwise()
+            if not self._match(TokenType.AND):
+                self.raise_error(BETWEEN_AND, word)
+            return self.expression(exp.Between(this=this, low=low, high=self._parse_bitwise()))
+
+        def _parse_dcolon(self):
+            word = self._prev
+            node = super()._parse_dcolon()
+            if isinstance(node, exp.DataType) and node.this != exp.DType.USERDEFINED:
+                self.raise_error(COLON_CAST, word)
+            return node
+
+        def _parse_ordered(self, parse_method=None):
+            node = super()._parse_ordered(parse_method)
+            if self._index > 1 and self._prev.text.upper() in ("FIRST", "LAST") \
+                    and self._tokens[self._index - 2].text.upper() == "NULLS":
+                self.raise_error(NULLS_ORDER, self._tokens[self._index - 2])
+            return node
+
+        def _parse_order(self, this=None, skip_order_token=False):
+            if this is not None and self._curr.token_type == TokenType.ORDER_BY \
+                    and self._prev.token_type != TokenType.L_PAREN:
+                self.raise_error(ORDERED_ARGUMENT, self._curr)
+            return super()._parse_order(this, skip_order_token)
+
+        def _parse_offset(self, this=None):
+            node = super()._parse_offset(this)
+            if node is not this and self._prev.text.upper() not in ("ROW", "ROWS"):
+                self.raise_error(OFFSET_ROWS)
+            return node
+
+        def _parse_join(self, skip_join_token=False, parse_bracket=False, alias_tokens=None):
+            first, start = self._curr, self._index
+            pair = (first.token_type, self._next.token_type)
+            if pair in OPEN_JOINS:
+                kind, comments = None, list(first.comments)
+                if pair[1] == TokenType.JOIN:
+                    kind, comments = "CROSS", self._next.comments + comments
+                    self._advance(2)
+                table = self._parse_table(parse_bracket=parse_bracket, alias_tokens=alias_tokens)
+                return self.expression(exp.Join(this=table, kind=kind, pivots=self._parse_pivots()), comments=comments)
+            join = super()._parse_join(skip_join_token=skip_join_token, parse_bracket=parse_bracket,
+                                       alias_tokens=alias_tokens)
+            if join is not None and first.token_type != TokenType.COMMA and not join.args.get("using"):
+                refusal = join_refusal(join)
+                if refusal is not None:
+                    self.raise_error(refusal, next((tok for tok in self._tokens[start:start + 5]
+                                                    if tok.token_type == TokenType.JOIN), first))
+            return join
+
+        def _parse_lateral(self):
+            if self._curr.token_type == TokenType.LATERAL:
+                self.raise_error("SQL Server has no LATERAL here: " + FOREIGN_WORDS["LATERAL"], self._curr)
+            return super()._parse_lateral()
+
+        def _parse_ddl_select(self):
+            joined, first = self._prev.token_type == TokenType.ALIAS, self._curr
+            query = super()._parse_ddl_select()
+            if query is not None:
+                query.meta[QUERY_START] = (joined, first.line, first.col)
+            return query
+
+        def _parse_odbc_datetime_literal(self):
+            node = super()._parse_odbc_datetime_literal()
+            node.meta[ODBC_LITERAL] = True
+            return node
+
+        def _parse_using_identifiers(self):
+            self.raise_error(USING_LIST, self._prev)
+            return super()._parse_using_identifiers()
+
+        def _parse_exists(self, not_=False):
+            word = self._curr
+            found = super()._parse_exists(not_)
+            if found and not_:
+                self.raise_error(IF_NOT_EXISTS, word)
+            return found
+
+        def _parse_create(self):
+            if self._curr.token_type == TokenType.OR and self._next.token_type == TokenType.REPLACE:
+                self.raise_error(OR_REPLACE, self._next)
+            return super()._parse_create()
 
         def _parse_term(self, parse_mod=True):
             this = self._parse_factor(parse_mod=parse_mod)

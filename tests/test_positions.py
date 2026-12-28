@@ -65,7 +65,7 @@ def test_refusal_position_is_in_the_source(sql, mode, target):
     if refusal.code == "R49":
         line, column, _ = _where(sql, "FROM")
         assert (refusal.line, refusal.column) == (line, column), str(refusal)
-        assert "at line %d, column " % line in refusal.message
+        assert refusal.where == " at line %d, column %d" % (line, column)
     else:
         assert refusal.code == "R34", str(refusal)
         assert (refusal.line, refusal.column, refusal.length) == _where(sql, "CHECKSUM"), str(refusal)
@@ -155,6 +155,17 @@ def test_go_lines_after_a_semicolon(target):
 
 
 @pytest.mark.parametrize("target", ["postgres", "oracle"])
+@pytest.mark.parametrize("sql, line, column", [
+    ("SELECT 1 AS a%s, CHECKSUM(1) AS c", 2, 3), ("SELECT 'a\\\nb' AS x%s, CHECKSUM(1) AS c", 3, 3),
+    ("SELECT 1 AS a -- it's%s, 2 AS b%sGO%sSELECT CHECKSUM(1) AS c", 4, 8),
+    ("DECLARE @a int = 1%sGO -- a batch%sSELECT 2 AS b, CHECKSUM(1) AS c", 3, 16)])
+def test_each_line_end_starts_a_line(sql, line, column, target):
+    for end in ("\n", "\r\n", "\r"):
+        refusal = _refused(sql.replace("%s", end), target)
+        assert (refusal.code, refusal.line, refusal.column, refusal.length) == ("R34", line, column, 8), (end, refusal)
+
+
+@pytest.mark.parametrize("target", ["postgres", "oracle"])
 def test_real_column_after_a_declare(target):
     """K01 writes a real column as float(24) also when a DECLARE comes before the CREATE TABLE: real arithmetic in a
     computed column stays refused (without K01 it was a silent double precision column)."""
@@ -181,8 +192,8 @@ def test_literal_error_in_a_later_batch(target):
 
 
 def test_refusals_with_a_position_are_made_in_one_place():
-    """``RuleContext.refusal_at`` maps the position of a refusal to the user's text; no other place of the package
-    makes a ``RefuseError``."""
+    """``RuleContext.refusal_at`` maps the position of a refusal to the user's text; ``refuse_long`` refuses a size,
+    which has no position. No other place of the package makes a ``RefuseError``."""
     import ast
 
     places = []
@@ -194,4 +205,4 @@ def test_refusals_with_a_position_are_made_in_one_place():
             for node in ast.walk(function):
                 if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "RefuseError":
                     places.append("%s:%s" % (path.name, function.name))
-    assert sorted(set(places)) == ["tsql_base.py:refusal_at"], places
+    assert sorted(set(places)) == ["tsql_base.py:refusal_at", "tsql_base.py:refuse_long"], places

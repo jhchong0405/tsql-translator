@@ -1,11 +1,10 @@
-"""Static checks of unit B1 of (the bounds design (c), step 3): the target finalizer.
+"""Static checks of the target finalizer.
 
 Every conversion owner of a listed target type (number targets, datetime and smalldatetime, char(n), nchar(n),
-varchar(n), nvarchar(n), uniqueidentifier) builds its rounding and its range guard through ``tsql_expr.finalize``,
+varchar(n), nvarchar(n), uniqueidentifier) builds its rounding and its range guard through ``tsql_casts.finalize``,
 which reads the facts model of ``tsql_facts``; the model gives the SQL Server result of the facts that the finalizer
-uses. The recipe checks install the seed table of ``tsql_convert`` for their
-translations (the generated table refuses the pairs whose required cells are not measured yet) and restore the
-table in a ``finally``. No engine.
+uses. The recipe checks install the seed table of ``tsql_convert`` for their translations (the generated table refuses
+the pairs whose required cells are not measured yet) and restore the table in a ``finally``. No engine.
 """
 
 import ast
@@ -13,6 +12,10 @@ import datetime
 import re
 import sys
 from fractions import Fraction
+
+from . import source_index
+from .helpers import absent, sql_of
+from .source_index import calls_of
 
 RECIPE_OWNERS = ("x05_cast_int", "x07_cast_text_int", "x08_try_cast", "x17_cast_bit", "x09_cast_text", "x24_cast_uuid",
                  "x00_float_cast", "x00_money_cast", "x00_decimal_cast")
@@ -22,9 +25,24 @@ FINALIZER = "finalize"
 FACT_READS = (("_final_plan", "final"), ("_final_fold", "convert"), ("_final_source", "source_value"),
               ("_final_days", "grid_bounds"), ("_final_text", "text_final"), ("_final_uuid", "UUID_TEXT"))
 OLD_CONSTANTS = (("_int_range_guard", "INT_RANGES"), ("_int_try_guard", "INT_RANGES"),
-                 ("x00_money_cast", "MONEY_TRY_RANGE"), ("_final_text", "TEXT_TOO_LONG"))
+                 ("x00_money_cast", "MONEY_TRY_RANGE", "MONEY_RANGES", "MONEY_RANGE"), ("_final_text", "TEXT_TOO_LONG"))
 PLAN_READS = (("_decimal_try", ("high", "step")), ("_final_int", ("low", "high", "rounding")),
               ("_final_money", ("low", "high")))
+DAY_TIES = (
+    ("SELECT CONVERT(varchar(30), CAST(CAST(0.0000015625 AS decimal(38,30)) AS datetime), 121)",
+     "1900-01-01 00:00:00.137"),
+    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0000015625 AS decimal(38,30)) AS datetime), 121)",
+     "1899-12-31 23:59:59.863"),
+    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0000046875 AS decimal(38,30)) AS datetime), 121)",
+     "1899-12-31 23:59:59.593"),
+    ("SELECT CONVERT(varchar(30), CAST(0.0009765625E0 AS datetime), 121)", "1900-01-01 00:01:24.377"),
+    ("SELECT CONVERT(varchar(30), CAST(-0.0009765625E0 AS datetime), 121)", "1899-12-31 23:58:35.623"),
+    ("SELECT CONVERT(varchar(30), CAST(-1.0009765625E0 AS datetime), 121)", "1899-12-30 23:58:35.623"),
+    ("SELECT CONVERT(varchar(30), CAST(CAST(-0.0009765625E0 AS real) AS datetime), 121)", "1899-12-31 23:58:35.623"),
+    ("SELECT CONVERT(varchar(30), CAST(0.015625E0 AS smalldatetime), 121)", "1900-01-01 00:23:00.000"),
+    ("SELECT CONVERT(varchar(30), CAST(CAST(0.046875 AS decimal(10,6)) AS smalldatetime), 121)",
+     "1900-01-01 01:08:00.000"),
+)
 DAY_ZERO = datetime.datetime(1900, 1, 1)
 TIE_FORM = re.compile(r"^SELECT CONVERT\(varchar\(30\), CAST\((?:CAST\((?P<inner>[-0-9.E]+) AS (?P<src>[a-z]+(?:\(\d+,"
                       r"\d+\))?)\)|(?P<lit>[-0-9.E]+)) AS (?P<tgt>datetime|smalldatetime)\), 121\)$")
@@ -35,38 +53,22 @@ def _modules(env):
     if path not in sys.path:
         sys.path.insert(0, path)
     from tsql_translator import tsql_convert
-    from tsql_translator import tsql_dates
-    from tsql_translator import tsql_expr
     from tsql_translator import tsql_facts
-    return tsql_facts, tsql_expr, tsql_dates, tsql_convert
+    return tsql_facts, tsql_convert
 
 
-def _calls(function):
-    names = set()
-    for node in ast.walk(function):
-        if isinstance(node, ast.Call):
-            if isinstance(node.func, ast.Name):
-                names.add(node.func.id)
-            elif isinstance(node.func, ast.Attribute):
-                names.add(node.func.attr)
-    return names
-
-
-def _reaches(env, file_name, name, target, depth=3, seen=None):
-    """True when the function ``name`` of ``file_name`` calls ``target`` itself or through the functions of the same
-    module that it calls (at most ``depth`` calls deep)."""
+def _reaches(file_name, name, target, depth=3, seen=None):
+    """True when the function ``name`` of ``file_name`` calls ``target`` itself or through the functions that it calls,
+    also those that its module imports (at most ``depth`` calls deep)."""
     seen = set() if seen is None else seen
-    function = env.function(file_name, name)
-    if function is None or name in seen:
+    if (file_name, name) in seen or file_name not in source_index.files():
         return False
-    seen.add(name)
-    called = _calls(function)
-    if target in called:
-        return True
-    if depth <= 0:
-        return False
-    return any(_reaches(env, file_name, callee, target, depth - 1, seen) for callee in sorted(called)
-               if env.function(file_name, callee) is not None)
+    seen.add((file_name, name))
+    called = {callee for _, node in source_index.functions(name, file_name) for callee in calls_of(node)}
+    homes = {local: ("%s.py" % module, inner)
+             for local, (module, inner) in source_index.imported(source_index.tree_of(file_name)).items()}
+    return target in called or depth > 0 and any(
+        _reaches(*homes.get(callee, (file_name, callee)), target, depth - 1, seen) for callee in sorted(called))
 
 
 def _names(function):
@@ -82,23 +84,24 @@ def _names(function):
 
 
 def owners_call_finalizer(env):
-    """Step 3, item 7: every recipe of the conversion table (``CONVERSION_RECIPES``: all of them convert to a listed
+    """Every recipe of the conversion table (``CONVERSION_RECIPES``: all of them convert to a listed
     target type) and every D rule builder of a listed target type (``CAST_BUILDERS``: D14, D17, D21, D22; D13 and
-    D15 convert to date and time) reaches ``tsql_expr.finalize`` (an AST scan of tsql_expr.py and tsql_dates.py)."""
-    _, tsql_expr, tsql_dates, _ = _modules(env)
-    recipes = {fn.__name__ for _, fn in tsql_expr.CONVERSION_RECIPES.values()}
-    env.check("the recipes of the conversion table are the finalizer owners of unit B1", recipes == set(RECIPE_OWNERS),
+    D15 convert to date and time) reaches ``tsql_casts.finalize`` (an AST scan)."""
+    from tsql_translator import tsql_casts
+    from tsql_translator import tsql_date_casts
+    recipes = {fn.__name__ for _, fn in tsql_casts.CONVERSION_RECIPES.values()}
+    env.check("the recipes of the conversion table are the finalizer owners", recipes == set(RECIPE_OWNERS),
               sorted(recipes ^ set(RECIPE_OWNERS)))
-    builders = set(tsql_dates.CAST_BUILDERS)
+    builders = set(tsql_date_casts.CAST_BUILDERS)
     env.check("the D rule builders are the listed and the unlisted owners",
               builders == set(DATE_OWNERS) | set(UNLISTED_DATE_OWNERS), sorted(builders))
     for name in RECIPE_OWNERS:
-        env.check("tsql_expr.%s calls the target finalizer" % name, _reaches(env, "tsql_expr.py", name, FINALIZER))
+        env.check("tsql_casts.%s calls the target finalizer" % name, _reaches("tsql_casts.py", name, FINALIZER))
     for rid, name in DATE_OWNERS.items():
-        env.check("tsql_dates.%s (%s) calls the target finalizer" % (name, rid),
-                  _reaches(env, "tsql_dates.py", name, FINALIZER))
-    defined = env.function("tsql_expr.py", FINALIZER)
-    env.check("tsql_expr.finalize is defined", defined is not None)
+        env.check("tsql_date_casts.%s (%s) calls the target finalizer" % (name, rid),
+                  _reaches("tsql_date_casts.py", name, FINALIZER))
+    defined = source_index.function(FINALIZER)
+    env.check("tsql_casts.finalize is defined", defined is not None)
 
 
 def finalizer_reads_facts(env):
@@ -106,19 +109,18 @@ def finalizer_reads_facts(env):
     source_value, grid_bounds, text_final, UUID_TEXT), and the guards that it calls read the plan instead of their
     own constants (INT_RANGES, MONEY_TRY_RANGE, the 10^(p-s) limit, TEXT_TOO_LONG)."""
     for function, needle in FACT_READS:
-        node = env.function("tsql_expr.py", function)
-        env.check("tsql_expr.%s reads tsql_facts.%s" % (function, needle), node is not None and needle in
+        node = source_index.function(function)
+        env.check("tsql_casts.%s reads tsql_facts.%s" % (function, needle), node is not None and needle in
                   _names(node))
-    for function, constant in OLD_CONSTANTS:
-        node = env.function("tsql_expr.py", function)
-        env.check("tsql_expr.%s reads no constant %s" % (function, constant), node is not None and constant not in
-                  _names(node), sorted(_names(node) & {constant}) if node is not None else None)
+    for function, *constants in OLD_CONSTANTS:
+        node = source_index.function(function)
+        found = sorted(_names(node) & set(constants)) if node is not None else ["missing"]
+        env.check("tsql_casts.%s reads no constant %s" % (function, constants[0]), not found, found)
     for function, fields in PLAN_READS:
-        node = env.function("tsql_expr.py", function)
-        env.check("tsql_expr.%s reads the plan (%s)" % (function, ", ".join(fields)),
+        node = source_index.function(function)
+        env.check("tsql_casts.%s reads the plan (%s)" % (function, ", ".join(fields)),
                   node is not None and set(fields) <= _names(node))
-    source = env.source("tsql_expr.py")
-    env.check("TEXT_TOO_LONG went (the text plan is tsql_facts.text_final)", "TEXT_TOO_LONG =" not in source)
+    env.check("TEXT_TOO_LONG went (the text plan is tsql_facts.text_final)", absent("TEXT_TOO_LONG"))
 
 
 def _days_text(days, small):
@@ -133,12 +135,12 @@ def _days_text(days, small):
 
 def model_measurements(env):
     """The model gives the SQL Server result of the facts that the finalizer uses: the ties of a day number on the
-    datetime tick and the smalldatetime minute,
-    the bounds of ``grid_bounds`` (Msg 8115 one tick or minute outside), a real literal is its binary32 value, and the
-    text plan of the measured TRY_CAST and padding results (``TEXT_MEASURED``)."""
-    facts, _, _, _ = _modules(env)
+    datetime tick and the smalldatetime minute (``DAY_TIES``, measured), the bounds of ``grid_bounds`` (Msg 8115 one
+    tick or minute outside), a real literal is its binary32 value, and the text plan of the measured TRY_CAST and
+    padding results."""
+    facts, _ = _modules(env)
     bad = []
-    for sql, want in facts.DAY_TIES:
+    for sql, want in DAY_TIES:
         found = TIE_FORM.match(sql)
         if found is None:
             bad.append("unread: %s" % sql)
@@ -187,14 +189,10 @@ def model_measurements(env):
     env.check("a uniqueidentifier text has 36 characters", facts.UUID_TEXT == 36)
 
 
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
 def _seeded(env, cases):
     """{(text, target): (ok, flat SQL or refusal message)} of ``cases`` translated with the seed table of
     ``tsql_convert`` (restored after)."""
-    _, _, _, tsql_convert = _modules(env)
+    _, tsql_convert = _modules(env)
     seed = {c.key: c for c in tsql_convert.seed_conversions()}
     before = tsql_convert.install(seed)
     out = {}
@@ -202,7 +200,7 @@ def _seeded(env, cases):
         for text in cases:
             for target in env.targets:
                 result = env.translate(text, target)
-                out[(text, target)] = (result.ok, _flat(result.sql) if result.ok else
+                out[(text, target)] = (result.ok, sql_of(result) if result.ok else
                                        "%s %s" % (result.refusal.id, result.refusal.message))
     finally:
         tsql_convert.install(before)
@@ -276,7 +274,7 @@ RECIPE_CASES = (
 
 
 def recipe_forms(env):
-    """Step 3 items 2 to 6 on the translations of the recipes (with the seed table): the literal path folds through
+    """The translations of the recipes (with the seed table): the literal path folds through
     the model (float literals are binary64 values; a tie of a day number rounds away from zero), D21 at run time
     (whole ticks or minutes in exact integers, the range of ``grid_bounds``, TRY NULL), float and real into money,
     smallmoney and real, char(n) and nchar(n) from the text plan (uuid padding, TRY NULL), CLOB into char(n), the
@@ -294,7 +292,7 @@ def recipe_forms(env):
 def finalizer_negative(env):
     """The finalizer reads the facts model at run time: a patched range of tinyint (``tsql_facts.INTS``) and a
     patched tick of the datetime grid (``tsql_facts.GRID_DAYS``) change the guards of X05 and D21 (restored after)."""
-    facts, _, _, _ = _modules(env)
+    facts, _ = _modules(env)
     saved_ints, saved_days = dict(facts.INTS), dict(facts.GRID_DAYS)
     try:
         facts.INTS["tinyint"] = (0, 100)
@@ -342,7 +340,7 @@ def review_1g(env):
     that conversion, float(1) to float(24) are real (binary32; measured:
     ``FLOAT24``) in the model and in the X05 recipe, and real from float carries the Msg 232 of its part_1e row."""
     import json
-    facts, _, _, _ = _modules(env)
+    facts, _ = _modules(env)
     data = json.loads((env.tool_dir / "tools" / "tsql_target_facts.json").read_text(encoding="utf-8"))
     item = _fact(data, "c0537")
     got = facts.convert("decimal(38,30)", "real", facts.source_value("real", "0.1E0"))

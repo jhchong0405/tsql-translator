@@ -1,15 +1,9 @@
-"""Static checks of group gy (no engine, no database).
+"""Static checks of comparisons and unions of mixed types: a text beside a bit, a date or a number, the overflow
+guards that the translator makes, UTF-16 lengths, national text on Oracle, and NEXT VALUE FOR over a subquery. No
+engine, no database.
 """
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _refused(result, needle=""):
-    return not result.ok and result.refusal.id == "R25" and needle in result.refusal.message \
-        and "internal" not in result.refusal.message
-
+from .helpers import internal_refusal, refused, sql_of
 
 TEXT_BIT = (
     ("a varchar column compared with a bit", "SELECT CASE WHEN e.e_vc = CAST('1' AS bit) THEN 'eq' END AS v "
@@ -34,13 +28,13 @@ def text_bit(env):
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s converts the text to bit" % (target, label),
-                      result.ok and "UPPER(TRIM(" in _flat(result.sql) and "= 'TRUE'" in _flat(result.sql),
-                      result.refusal or _flat(result.sql)[:300])
+                      result.ok and "UPPER(TRIM(" in sql_of(result) and "= 'TRUE'" in sql_of(result),
+                      result.refusal or sql_of(result)[:300])
     for target in env.targets:
         result = env.translate("SELECT CASE WHEN e.e_bit = 'TRUE' THEN 1 END AS v FROM w_edge AS e", target)
         want = "E_BIT = 1" if target == "oracle" else "e_bit = TRUE"
         env.check("%s: a bit column compared with a text literal keeps the literal fold" % target,
-                  result.ok and want in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and want in sql_of(result), result.refusal or result.sql)
 
 
 def union_date_float(env):
@@ -50,12 +44,12 @@ def union_date_float(env):
             "FROM w_edge AS e) AS u")
     result = env.translate(text, "oracle")
     env.check("oracle: the day count of a derived datetime column reads a TIMESTAMP", result.ok
-              and "CAST((CAST(u.x AS DATE) - DATE '1900-01-01') +" in _flat(result.sql),
+              and "CAST((ROUND((TRUNC(u.x, 'MI') - DATE '1900-01-01') * 25920000) +" in sql_of(result),
               result.refusal or result.sql)
     result = env.translate("SELECT CAST(e.e_dtm AS float) AS v FROM w_edge AS e", "oracle")
     env.check("oracle: the day count of a catalogue DATE column keeps the DATE form", result.ok
-              and "CAST(e.E_DTM - DATE '1900-01-01' AS BINARY_DOUBLE)" in _flat(result.sql)
-              or "CAST((CAST(e.E_DTM AS DATE)" in _flat(result.sql), result.refusal or result.sql)
+              and "CAST(e.E_DTM - DATE '1900-01-01' AS BINARY_DOUBLE)" in sql_of(result)
+              or "CAST((ROUND((TRUNC(e.E_DTM, 'MI')" in sql_of(result), result.refusal or result.sql)
 
 
 COMPARE_TYPES = (
@@ -71,31 +65,27 @@ COMPARE_TYPES = (
 
 
 def compare_types(env):
-    """Decision f (measured on SQL Server 2022 against the explicit CAST of each implicit cell): in a comparison
-    context a text compared with a tinyint or smallint is read as an int ('256' = CAST(1 AS tinyint) is false,
-    CAST('256' AS tinyint) raises Msg 244) and a text compared with a time, datetime2 or datetimeoffset value is read
-    with 7 fraction digits; every other context and type is the CAST of the type of highest precedence."""
+    """Implicit comparisons (measured on SQL Server 2022 against the explicit CAST of each implicit cell): in a
+    comparison context a text compared with a tinyint or smallint is read as an int ('256' = CAST(1 AS tinyint) is
+    false, CAST('256' AS tinyint) raises Msg 244) and a text compared with a time, datetime2 or datetimeoffset value
+    is read with 7 fraction digits; every other context and type is the CAST of the type of highest precedence."""
     from tsql_translator import tsql_edges
     from sqlglot import exp
-    for label, text, want in COMPARE_TYPES:
-        for target in env.targets:
-            ledger = {}
-            original = tsql_edges.implicit_cast
+    original, types = tsql_edges.implicit_cast, set()
 
-            def spy(value, required, context, shape=None, seen=ledger):
-                text = required.sql(dialect="tsql").lower().replace(" ", "")
-                seen.setdefault(context, set()).add("int" if text == "integer" else text)
-                return original(value, required, context, shape)
-            tsql_edges.implicit_cast = spy
-            try:
+    def spy(value, required, context, shape=None):
+        text = required.sql(dialect="tsql").lower().replace(" ", "")
+        types.add("int" if text == "integer" else text)
+        return original(value, required, context, shape)
+    with env.patched("implicit_cast", spy):
+        for label, text, want in COMPARE_TYPES:
+            for target in env.targets:
+                types.clear()
                 result = env.translate(text, target)
-            finally:
-                tsql_edges.implicit_cast = original
-            types = set().union(*ledger.values()) if ledger else set()
-            env.check("%s: %s converts the text to %s" % (target, label, want),
-                      want in types or (result.ok is False and "internal" not in result.refusal.message
-                                        and want.split("(")[0] in result.refusal.message.lower()),
-                      (sorted(types), result.refusal))
+                env.check("%s: %s converts the text to %s" % (target, label, want),
+                          want in types or (result.ok is False and internal_refusal(result) is None
+                                            and want.split("(")[0] in result.refusal.message.lower()),
+                          (sorted(types), result.refusal))
     source = exp.DataType.build("varchar(40)", dialect="tsql")
     for required, context, want in (("tinyint", "compare", "INTEGER"), ("tinyint", "result", "TINYINT"),
                                     ("time(3)", "between", "TIME(7)"), ("datetime2(3)", "first", "DATETIME2(3)"),
@@ -129,8 +119,8 @@ def datetime_plus(env):
         for target in env.targets:
             result = env.translate(text, target)
             want = pg if target == "postgres" else ora
-            env.check("%s: %s" % (target, label), result.ok and want in _flat(result.sql),
-                      result.refusal or _flat(result.sql)[:300])
+            env.check("%s: %s" % (target, label), result.ok and want in sql_of(result),
+                      result.refusal or sql_of(result)[:300])
 
 
 def judge_1840(env):
@@ -167,11 +157,11 @@ def int_division_guard(env):
     is a division or a modulo (``(e_int + 1) / 1`` is 2147483648 on Oracle where SQL Server raises Msg 8115); the
     range of the operands keeps ``e_int / 2`` unguarded."""
     result = env.translate("SELECT (e.e_int + 1) / 1 AS v FROM w_edge AS e", "oracle")
-    env.check("oracle: (e_int + 1) / 1 is guarded", result.ok and "NOT TRUNC(" in _flat(result.sql)
-              and "BETWEEN -2147483648 AND 2147483647" in _flat(result.sql), result.refusal or result.sql)
+    env.check("oracle: (e_int + 1) / 1 is guarded", result.ok and "NOT TRUNC(" in sql_of(result)
+              and "BETWEEN -2147483648 AND 2147483647" in sql_of(result), result.refusal or result.sql)
     result = env.translate("SELECT e.e_int / 2 AS v FROM w_edge AS e", "oracle")
     env.check("oracle: e_int / 2 is not guarded (its range stays in int)", result.ok
-              and "BETWEEN" not in _flat(result.sql), result.refusal or result.sql)
+              and "BETWEEN" not in sql_of(result), result.refusal or result.sql)
 
 
 def float_exit(env):
@@ -186,12 +176,12 @@ def float_exit(env):
                           ("SELECT SQRT(e.e_flt) AS v FROM w_edge AS e", ("IS NAN", "LN(LENGTH('x') * 0)")),
                           ("SELECT EXP(e.e_flt) AS v FROM w_edge AS e", ("IS INFINITE", "AS NUMBER(1))"))):
         result = env.translate(text, "oracle")
-        env.check("oracle: %s" % text, result.ok and all(n in _flat(result.sql) for n in needles),
-                  result.refusal or _flat(result.sql)[:300])
+        env.check("oracle: %s" % text, result.ok and all(n in sql_of(result) for n in needles),
+                  result.refusal or sql_of(result)[:300])
     result = env.translate("SELECT e.e_flt / e.e_int AS v FROM w_edge AS e GROUP BY e.e_flt / e.e_int", "oracle")
     env.check("oracle: a grouped float division raises a division by zero without its divisor alone "
               "(ORA-00979)",
-              result.ok and "THEN 1 / 0 ELSE" in _flat(result.sql) and "E_INT = 0" not in _flat(result.sql),
+              result.ok and "THEN 1 / 0 ELSE" in sql_of(result) and "E_INT = 0" not in sql_of(result),
               result.refusal or result.sql)
 
 
@@ -206,7 +196,7 @@ def utf16_lengths(env):
             env.check("%s: %s counts UTF-16 code units" % (target, text), result.ok and want in result.sql,
                       result.refusal or result.sql)
     result = env.translate("SELECT LEN(N'\U0001F600 ') AS v", "postgres")
-    env.check("postgres: LEN of an emoji literal folds to 2", result.ok and "2 AS v" in _flat(result.sql),
+    env.check("postgres: LEN of an emoji literal folds to 2", result.ok and "2 AS v" in sql_of(result),
               result.refusal or result.sql)
 
 
@@ -218,7 +208,7 @@ def national_results(env):
                          ("SELECT CASE WHEN id = 1 THEN n ELSE 'x' END AS v FROM blank_vals", "ELSE TO_NCHAR('x')"),
                          ("SELECT s FROM blank_vals UNION ALL SELECT n FROM blank_vals", "TO_NCHAR(S)")):
         result = env.translate(text, "oracle", category="query")
-        env.check("oracle: %s" % text, result.ok and needle in _flat(result.sql), result.refusal or result.sql)
+        env.check("oracle: %s" % text, result.ok and needle in sql_of(result), result.refusal or result.sql)
     result = env.translate("SELECT COALESCE(s, CAST(N'fallback' AS nvarchar(10))) AS v FROM blank_vals", "oracle",
                            category="query")
     env.check("oracle: a result of VARCHAR2 values only has no TO_NCHAR", result.ok
@@ -226,7 +216,7 @@ def national_results(env):
 
 
 def pivot_in_list(env):
-    """Step 4: the IN list of a PIVOT names its output columns, no value edge."""
+    """The IN list of a PIVOT names its output columns, no value edge."""
     text = ("SELECT order_id, [1], [2] FROM (SELECT order_id, line_no, qty FROM order_lines) s PIVOT (SUM(qty) FOR "
             "line_no IN ([1], [2])) pv")
     for target in env.targets:
@@ -235,7 +225,7 @@ def pivot_in_list(env):
 
 
 def overflow_raise_made(env):
-    """Step 4: the nodes of ``raise_overflow`` are target SQL made by X05, so the conversion owner does not
+    """The nodes of ``raise_overflow`` are target SQL made by X05, so the conversion owner does not
     read the guard of a V01 value as a value of unknown type (the 11 refusals of
     ``LENGTH(TO_CHAR(."""
     text = ("DECLARE @t int = 10; SELECT @t = @t + SUM(qty) FROM order_lines WHERE order_id = 1007; SELECT @t * 2 AS u "
@@ -250,12 +240,12 @@ def typed_null_precedence(env):
     for target in env.targets:
         result = env.translate("SELECT COALESCE(CAST(NULL AS tinyint), '300') AS v", target)
         env.check("%s: COALESCE(CAST(NULL AS tinyint), '300') converts the text to tinyint" % target,
-                  result.ok and ", '300')" not in _flat(result.sql) and "LENGTH('300') + 10" in _flat(result.sql),
+                  result.ok and ", '300')" not in sql_of(result) and "LENGTH('300') + 10" in sql_of(result),
                   result.refusal or result.sql)
 
 
 def sequence_subquery_clauses(env):
-    """Step 6 (measured on SQL Server 2022): NEXT VALUE FOR over a derived table or with an IN subquery
+    """Clauses of a subquery (measured on SQL Server 2022): NEXT VALUE FOR over a derived table or with an IN subquery
     that has TOP, OFFSET or ORDER BY runs; the statement's own TOP and ORDER BY raise Msg 11739 and 11723."""
     for text in ("SELECT NEXT VALUE FOR seq_dml AS v FROM (SELECT TOP 1 e.id FROM w_edge AS e ORDER BY e.id) AS t",
                  "SELECT NEXT VALUE FOR seq_dml AS v FROM w_edge AS e WHERE e.id IN (SELECT TOP 1 x.id FROM w_edge "
@@ -267,7 +257,7 @@ def sequence_subquery_clauses(env):
                       ("SELECT NEXT VALUE FOR seq_dml AS v FROM w_edge AS e ORDER BY e.id", "11723")):
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s is refused as Msg %s" % (target, text[:60], msg), _refused(result, msg),
+            env.check("%s: %s is refused as Msg %s" % (target, text[:60], msg), refused(result, msg),
                       result.refusal or result.sql)
 
 
@@ -317,11 +307,11 @@ def bit_literal_compare(env):
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s converts the text to bit" % (target, label),
-                      result.ok and wants[target] in _flat(result.sql), result.refusal or _flat(result.sql)[:300])
+                      result.ok and wants[target] in sql_of(result), result.refusal or sql_of(result)[:300])
     for target in env.targets:
         result = env.translate("SELECT NULLIF('NaN', e.e_bit) AS v FROM w_edge AS e", target)
         env.check("%s: NULLIF('NaN', e_bit) converts 'NaN' with the text-to-bit recipe" % target,
-                  result.ok and "UPPER(TRIM('NaN')) = 'TRUE'" in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and "UPPER(TRIM('NaN')) = 'TRUE'" in sql_of(result), result.refusal or result.sql)
 
 
 def dto_local_once(env):
@@ -329,19 +319,20 @@ def dto_local_once(env):
     CASE branch with the parse branches that read that part; the other texts keep the whole parse of the text. The
     local part was written into each of the about 60 readings of the parse, and 6 x TRY_CAST(s AS time(0)) grew to
     129,810 bytes."""
+    from tsql_translator.tsql_date_text import OFFSET_FORM
     cols = ", ".join("TRY_CAST(s AS time(0)) AS c%d" % i for i in range(6))
     result = env.translate("SELECT id, %s FROM samples" % cols, "oracle", category="dates")
     env.check("oracle: 6 x TRY_CAST(s AS time(0)) stays below 120 KB", result.ok and len(result.sql) < 120 * 1024,
               result.refusal or len(result.sql or ""))
     result = env.translate("SELECT TRY_CAST(s AS datetime2(3)) AS c FROM samples", "oracle", category="dates")
-    sql = _flat(result.sql)
+    sql = sql_of(result)
     env.check("oracle: the local part of a datetimeoffset text is read in one branch",
-              result.ok and sql.count("14:00) *$'") <= 20 and "CASE WHEN REGEXP_LIKE(S, '^( *[0-9]{4}" in sql,
+              result.ok and sql.count("14:00) *$'") <= 20 and " WHEN REGEXP_LIKE(S, '%s') THEN" % OFFSET_FORM in sql,
               result.refusal or sql.count("14:00) *$'"))
 
 
 def four_part_r11(env):
-    """A four-part name is R11 before the edge pass, which gave the decision j refusal (R25) for the unknown type
+    """A four-part name is R11 before the edge pass, which gave the refusal R25 for the unknown type
     of its columns."""
     for target in env.targets:
         result = env.translate("SELECT code FROM loopsrv.probe_fixture.dbo.customers WHERE customer_id = 1", target,
@@ -357,7 +348,7 @@ def raise_null_test(env):
     count_literal and 9 more)."""
     result = env.translate("SELECT '[' + SPACE(2.7) + ']' AS e", "oracle", category="funcs")
     env.check("oracle: the NULL test of SPACE(2.7) does not read the overflow error",
-              result.ok and "+ 10 AS NUMBER(1)) IS NULL" not in _flat(result.sql), result.refusal or result.sql)
+              result.ok and "+ 10 AS NUMBER(1)) IS NULL" not in sql_of(result), result.refusal or result.sql)
 
 
 def lob_length(env):

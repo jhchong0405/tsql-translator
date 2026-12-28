@@ -1,18 +1,10 @@
-"""Static checks of group gz (no engine, no database).
+"""Static checks of the text and date reads and of the parameter classes of the conversion table: AM and PM hours, the
+7th fraction digit, bit values of one form, LOG and LOG10, the CLOB reads, and the tree walks of a wide union. No
+engine, no database.
 """
 
-import importlib
-import sys
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _refused(result, needle=""):
-    return not result.ok and result.refusal.id == "R25" and needle in result.refusal.message \
-        and "internal" not in result.refusal.message
-
+from .helpers import refused, sql_of, tool
 
 AMPM_LITERALS = (
     ("Feb 29 2024 1PM", "datetime", "2024-02-29 13:00:00"),
@@ -21,33 +13,34 @@ AMPM_LITERALS = (
     ("Feb 29 2024 13:45PM", "datetime2(0)", "2024-02-29 13:45:00"),
     ("1:45:5PM", "datetime2(0)", "1900-01-01 13:45:05"),
     ("2024-02-29 13:5", "datetime2(0)", "2024-02-29 13:05:00"),
+    ("013:45", "datetime", "1900-01-01 13:45:00"),
+    ("13:45Z", "datetime", "1900-01-01 13:45:00"),
 )
 AMPM_NULLS = (("Feb 29 2024 0PM", "datetime"), ("Feb 29 2024 0:45PM", "datetime2(0)"),
               ("Feb 29 2024 13AM", "datetime2(0)"), ("Feb 29 2024 24PM", "datetime"))
-ODD_LITERALS = (("013:45", "datetime"), ("Feb 29 2024 009PM", "smalldatetime"), ("13:45Z", "datetime"),
-                ("2024-02-29 13:45Z", "datetime2(3)"))
+ODD_LITERALS = (("Feb 29 2024 009PM", "smalldatetime"), ("2024-02-29 13:45Z", "datetime2(3)"))
 
 
 def ampm_clock(env):
     """SQL Server 2022 reads the hour alone with AM or PM ('1PM' is 13:00), the hours 13 to 23 with PM, 0 to 12 with
     AM, and a minute and a second of one digit; it rejects 0 with PM and 13 with AM. A literal of a form that SQL
-    Server reads and the parser does not (a field of three digits for datetime, a Z after a time) is R25."""
+    Server reads and the parser does not (a field of three digits or a Z after a date and a time) is R25."""
     for text, kind, want in AMPM_LITERALS:
         for target in env.targets:
             result = env.translate("SELECT TRY_CAST('%s' AS %s) AS v" % (text, kind), target)
             env.check("%s: TRY_CAST('%s' AS %s) is %s" % (target, text, kind, want),
-                      result.ok and ("'%s" % want) in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and ("'%s" % want) in sql_of(result), result.refusal or result.sql)
     for text, kind in AMPM_NULLS:
         for target in env.targets:
             result = env.translate("SELECT TRY_CAST('%s' AS %s) AS v" % (text, kind), target)
             env.check("%s: TRY_CAST('%s' AS %s) is NULL" % (target, text, kind),
-                      result.ok and "'2024-02-29" not in _flat(result.sql) and "NULL" in _flat(result.sql),
+                      result.ok and "'2024-02-29" not in sql_of(result) and "NULL" in sql_of(result),
                       result.refusal or result.sql)
     for text, kind in ODD_LITERALS:
         for target in env.targets:
             result = env.translate("SELECT TRY_CAST('%s' AS %s) AS v" % (text, kind), target)
             env.check("%s: TRY_CAST('%s' AS %s) is R25 (SQL Server reads the form)" % (target, text, kind),
-                      _refused(result, "time form"), result.refusal or result.sql)
+                      refused(result, "time form"), result.refusal or result.sql)
 
 
 def held_out_folds(env):
@@ -62,14 +55,14 @@ def held_out_folds(env):
                       in result.sql, result.refusal or result.sql)
     for target in env.targets:
         result = env.translate("SELECT TRY_CAST('１２' AS int) AS v", target)
-        env.check("%s: a varchar literal outside code page 1252 is R25" % target, _refused(result, "code page 1252"),
+        env.check("%s: a varchar literal outside code page 1252 is R25" % target, refused(result, "code page 1252"),
                   result.refusal or result.sql)
         result = env.translate("SELECT N'１２' AS v, 'café €' AS w", target)
         env.check("%s: N'..' and a varchar literal in code page 1252 translate" % target, result.ok, result.refusal)
     want = {"oracle": "0E0D", "postgres": "CAST(0E0 AS DOUBLE PRECISION)"}
     for target in env.targets:
         result = env.translate("SELECT 4.9E-324 AS v, -1E-320 AS w, 1E-300 AS x", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a subnormal float literal is 0, a normal one keeps its value" % target,
                   result.ok and want[target] in sql and "4.9E-324" not in sql and "1E-320" not in sql
                   and "1E-300" in sql, result.refusal or sql)
@@ -109,19 +102,18 @@ def bit_form(env):
     form of its group. Oracle keeps its NUMBER bits."""
     for label, text, needle in BIT_GROUPS:
         result = env.translate(text, "postgres")
-        env.check("postgres: %s has one bit form" % label, result.ok and needle in _flat(result.sql),
-                  result.refusal or _flat(result.sql)[:300])
+        env.check("postgres: %s has one bit form" % label, result.ok and needle in sql_of(result),
+                  result.refusal or sql_of(result)[:300])
         result = env.translate(text, "oracle")
         env.check("oracle: %s keeps NUMBER bits" % label, result.ok and "BOOLEAN" not in result.sql,
-                  result.refusal or _flat(result.sql)[:300])
+                  result.refusal or sql_of(result)[:300])
 
 
 def fine_read(env):
     """The harness reads SQL Server time, datetime2 and datetimeoffset values with every fraction digit (pymssql cuts
     the 7th): ``fine_text`` writes the harness text of a TDS 7.2 value, and ``exact7_patch`` takes it only when the
     first read is that value cut to 6 digits."""
-    sys.path.insert(0, str(env.tool_dir / "tests"))
-    eng = importlib.import_module("tsql_engine")
+    eng = tool("tsql_engine")
     pairs = (("13:45:10.1234567", "13:45:10.1234567"), ("2024-02-29 13:45:10.1000000", "2024-02-29 13:45:10.1"),
              ("2024-02-29 13:45:10.1234567 +08:00", "2024-02-29 13:45:10.1234567+08:00"),
              ("0001-01-01 00:00:00.0000000", "0001-01-01 00:00:00"), ("abc", None))
@@ -171,13 +163,13 @@ def bit_text_write(env):
         for target in env.targets:
             result = env.translate("INSERT INTO w_matrix (id, t_bit) SELECT 9, '%s'" % text, target, mode="write")
             env.check("%s: INSERT .. SELECT '%s' into a bit column is R25 (Msg 245)" % (target, text),
-                      _refused(result, "to bit (Msg 245)"), result.refusal or result.sql)
+                      refused(result, "to bit (Msg 245)"), result.refusal or result.sql)
     for text, want in (("1", {"oracle": "9, 1", "postgres": "9, TRUE"}), (" -1 ", {"oracle": "9, 1",
                                                                                    "postgres": "9, TRUE"})):
         for target in env.targets:
             result = env.translate("INSERT INTO w_matrix (id, t_bit) SELECT 9, '%s'" % text, target, mode="write")
             env.check("%s: INSERT .. SELECT '%s' into a bit column is the bit constant" % (target, text),
-                      result.ok and want[target] in _flat(result.sql), result.refusal or result.sql)
+                      result.ok and want[target] in sql_of(result), result.refusal or result.sql)
 
 
 def write_check_table(env):
@@ -185,8 +177,7 @@ def write_check_table(env):
     refusal of the table under test never makes the check, and so the cell, LOUD (mrg_source_rand_row_dt2_dtm)."""
     from tsql_translator import tsql
     from tsql_translator import tsql_convert as tc
-    sys.path.insert(0, str(env.tool_dir / "tools"))
-    matrix = importlib.import_module("tsql_write_matrix")
+    matrix = tool("tsql_write_matrix")
     check = ("SELECT id, CASE WHEN t_dtm IN (SELECT CAST(e.e_dt2 AS datetime) FROM w_edge AS e WHERE e.id IN (93, 94)) "
              "THEN 'member' ELSE 'other' END AS n FROM w_matrix WHERE id = 1")
     before = tc.install({})
@@ -204,9 +195,9 @@ def write_check_table(env):
 
 
 def order_mirror(env):
-    """Decision j: an ORDER BY expression that repeats a select item (``GROUP BY COALESCE(..) ORDER BY
-    COALESCE(..)``) takes the types of the select item (``tsql._order_mirrors``: qualify wrote it as the alias of the
-    item, so its columns had no type and the edge of COALESCE refused)."""
+    """An ORDER BY expression that repeats a select item (``GROUP BY COALESCE(..) ORDER BY COALESCE(..)``) takes the
+    types of the select item (``tsql_typing._order_mirrors``: qualify wrote it as the alias of the item, so its
+    columns had no type and the edge of COALESCE refused)."""
     text = ("SELECT COALESCE(state, UPPER(city)) FROM customers GROUP BY COALESCE(state, UPPER(city)) ORDER BY "
             "COALESCE(state, UPPER(city))")
     for target in env.targets:
@@ -232,7 +223,7 @@ def float_aggregates(env):
     NUMBER values gets none."""
     for label, text in FLOAT_AGGREGATES:
         result = env.translate(text, "oracle")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s of BINARY_DOUBLE values is guarded at its result" % label,
                   result.ok and sql.count("IS INFINITE") >= 2 and ") IS INFINITE THEN CAST(LENGTH('x') + 10 AS "
                   "NUMBER(1))" in sql, result.refusal or sql[:300])
@@ -247,7 +238,8 @@ LOG_FORMS = (
                                                           "NULL THEN NULL WHEN CAST(2 AS DOUBLE PRECISION) = 1 THEN 0",
                                               "oracle": "LOG( CASE WHEN TO_BINARY_DOUBLE(2) = 0 THEN BINARY_DOUBLE_NAN"}),
     ("LOG10(x)", "SELECT LOG10(8E0) AS v", {"postgres": "LOG(CAST(8E0 AS DOUBLE PRECISION))",
-                                            "oracle": "TO_BINARY_DOUBLE("}),
+                                            "oracle": "LN(LENGTH('x') * 0) WHEN 8E0D = 1 THEN 0 ELSE LOG( 10, "
+                                                      "TO_NUMBER( ABS(8E0D) * POWER(2D, "}),
 )
 
 
@@ -260,7 +252,7 @@ def log_forms(env):
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s has the SQL Server form" % (target, label),
-                      result.ok and want[target] in _flat(result.sql), result.refusal or _flat(result.sql)[:300])
+                      result.ok and want[target] in sql_of(result), result.refusal or sql_of(result)[:300])
 
 
 def clob_text(env):
@@ -271,16 +263,16 @@ def clob_text(env):
             result = env.translate("SELECT TRY_CAST(CAST('2024-02-29' AS %s) AS %s) AS v" % (source, target_type),
                                    "oracle")
             env.check("oracle: %s to %s reads TO_CHAR of the CLOB" % (source, target_type),
-                      result.ok and "TO_CHAR(TO_" in result.sql, result.refusal or _flat(result.sql)[:300])
+                      result.ok and "TO_CHAR(TO_" in result.sql, result.refusal or sql_of(result)[:300])
 
 
 def wide_union_walks(env):
-    """Perf of the wide union (finish 1c): the installed tree walks give the nodes of the sqlglot walks in the same
+    """The cost of a wide union: the installed tree walks give the nodes of the sqlglot walks in the same
     order; the int guard of X05 and the depth order of V01 read each node once, where they climbed the chain of
     1,000 set operations from each branch (the ancestor steps grew with the square of the branches)."""
     import json
     import sqlglot
-    from tsql_translator import tsql
+    from tsql_translator import tsql_variable_values
     from tsql_translator import tsql_base
     from tsql_translator import tsql_dialects
     from sqlglot import exp
@@ -298,7 +290,6 @@ def wide_union_walks(env):
     env.check("the installed walks give the nodes of the sqlglot walks in the same order (%d corpus trees)"
               % len(trees), len(trees) > 300 and not bad and exp.Expression.bfs is tsql_base._bfs, bad[:3])
     steps = [0]
-    original = exp.Expression.find_ancestor
 
     def counted(self, *types):
         node = self.parent
@@ -306,20 +297,17 @@ def wide_union_walks(env):
             steps[0] += 1
             node = node.parent
         return node
-    exp.Expression.find_ancestor = counted
     counts = {}
-    try:
+    with env.patched("find_ancestor", counted, exp.Expression, called=False):
         for size in (250, 1000):
             steps[0] = 0
             text = "INSERT INTO w_bag (t_int) %s" % " UNION ALL ".join("SELECT '1' + 1" for _ in range(size))
             result = env.translate(text, "oracle", "write")
             counts[size] = (result.ok, steps[0])
-    finally:
-        exp.Expression.find_ancestor = original
     env.check("oracle: the ancestor steps of 1,000 UNION ALL branches of '1' + 1 grow linearly (%s)" % counts,
               counts[250][0] and counts[1000][0] and counts[1000][1] <= 5 * counts[250][1] + 100, counts)
     root = sqlglot.parse_one("SELECT 1 UNION ALL SELECT 2 + (3 * 4) UNION ALL SELECT 5", read=tsql_dialects.TsqlX)
-    key = tsql._v01_depth(root)
+    key = tsql_variable_values._v01_depth(root)
 
     def climbed(node):
         depth = 0
@@ -337,36 +325,37 @@ def money_zero(env):
     for text in ("SELECT CAST('   ' AS money) AS v", "SELECT CAST('' AS smallmoney) AS v",
                  "SELECT TRY_CAST('   ' AS money) AS v", "SELECT TRY_CONVERT(money, '') AS v"):
         result = env.translate(text, "postgres")
-        env.check("postgres: %s is 0.0000" % text, result.ok and " 0.0000 AS v" in _flat(result.sql),
-                  result.refusal or _flat(result.sql))
-    from tsql_translator import tsql_expr
+        env.check("postgres: %s is 0.0000" % text, result.ok and " 0.0000 AS v" in sql_of(result),
+                  result.refusal or sql_of(result))
+    from tsql_translator import tsql_base
+    from tsql_translator import tsql_numbers
     env.check("the money value of a text without a digit has 4 decimals",
-              str(tsql_expr._money_text_value("$", tsql_expr.T.MONEY)) == "0.0000"
-              and str(tsql_expr._money_text_value("  ", tsql_expr.T.SMALLMONEY)) == "0.0000")
+              str(tsql_numbers._money_text_value("$", tsql_base.T.MONEY)) == "0.0000"
+              and str(tsql_numbers._money_text_value("  ", tsql_base.T.SMALLMONEY)) == "0.0000")
 
 
 def date_text_once(env):
-    """PostgreSQL reads the text of a date parse once per row (``tsql_dates.P_TEXT``: the trimmed text with the hour
+    """PostgreSQL reads the text of a date parse once per row (``tsql_date_text.P_TEXT``: the trimmed text with the hour
     of an hour-only AM/PM time written as hh:00): written into each of its about 50 readings it took the check query
     of the dates corpus (11 conversions of one column) past the size limit (R51); the ISO T form with a Z is read by
     its own branch (it raised in the odd-clock test)."""
-    from tsql_translator import tsql
+    from tsql_translator import _contract
     text = ("SELECT id, " + ", ".join("TRY_CAST(s AS %s) AS c%d" % (t, n) for n, t in enumerate(
         ("date", "datetime", "smalldatetime", "datetime2(0)", "datetime2(3)", "datetime2(6)", "datetime2", "time(0)",
          "time(3)", "time(6)"))) + ", ISDATE(s) AS i FROM samples WHERE id = 90")
     result = env.translate(text, "postgres", category="dates")
     env.check("postgres: 11 conversions of a text column translate under the size limit (%s bytes)"
               % (len(result.sql.encode("utf-8")) if result.ok else result.refusal.id),
-              result.ok and len(result.sql.encode("utf-8")) < tsql.MAX_BYTES
-              and result.sql.count("AS s) AS tsqlx_s") == 11, result.refusal or len(result.sql))
+              result.ok and len(result.sql.encode("utf-8")) < _contract.MAX_BYTES
+              and result.sql.count("AS s) AS tsqlx_r") == 11, result.refusal or len(result.sql))
     for target in env.targets:
         result = env.translate("SELECT TRY_CAST('2026-02-28T10:00:00.123Z' AS datetime) AS v", target)
         env.check("%s: TRY_CAST of the ISO T form with a Z is its value" % target,
-                  result.ok and "2026-02-28 10:00:00.123" in _flat(result.sql), result.refusal or result.sql)
+                  result.ok and "2026-02-28 10:00:00.123" in sql_of(result), result.refusal or result.sql)
         result = env.translate("SELECT TRY_CAST(s AS datetime) AS v FROM samples", target, category="dates")
         env.check("%s: the odd-clock test of a text column leaves the ISO T form with a Z to its branch" % target,
                   result.ok and "(^| )[0-9]{1,2}:[0-9]{1,2}(:[0-9]{1,2}([.:][0-9]*)?)? *[Zz] *$" in result.sql,
-                  result.refusal or _flat(result.sql)[:200])
+                  result.refusal or sql_of(result)[:200])
 
 
 CHECKS = [ampm_clock, held_out_folds, bit_form, fine_read, param_classes, bit_text_write, write_check_table,

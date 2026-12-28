@@ -1,39 +1,38 @@
-"""Static checks of group gq (no engine, no database).
+"""Static checks of the cells that a certified conversion needs (no engine, no database).
 
 The generator of the conversion table (``tools/tsql_read_cast_matrix.py``) derives the required cells of each key
-(source family and class, target family and class, shape, syntax; the engine of the measurement) from the facts
-model (``tsql_facts.final``, ``source_value``, ``convert``), and a CAST or TRY_CAST entry of a number family to a
-number type, datetime or smalldatetime is certified exactly when the required cells of its keys are measured and
-pass. No engine: the measurements here are synthetic.
+(source family and class, target family and class, shape, syntax; the engine of the measurement) from the facts model
+(``tsql_facts.final``, ``source_value``, ``convert``), and a CAST or TRY_CAST entry of a number family to a number
+type, datetime or smalldatetime is certified exactly when the required cells of its keys are measured and pass. No
+engine: the measurements here are synthetic.
 
 * ``required_cover``: the generator gives the required cells of each listed target and source family (column and
-  expression shapes, CAST and TRY_CAST, the literal shape of the literal families): just inside and just outside
-  each bound that the source reaches, the binary64 neighbours of a grid midpoint, the decimal tie, the second and
-  day carries, and the facts examples (CAST(1.00105E0 AS smallmoney) is 1.0010, CAST(CAST(-53691 AS int) AS
-  datetime) raises Msg 8115); a literal is its SQL Server source value and takes the plan of the run-time value, also
-  in TRY_CAST; the T-SQL parses and translates with no internal refusal.
-* ``required_rule``: the generator certifies a key with complete required cells (the mark "required:<cells>"),
-  refuses it when a required cell is missing, fails on the engine, or has a SQL Server result that the model does
-  not give, keeps the parameter classes of the complete keys only, refuses an "assign" entry of a bounds pair of its
-  own, and leaves a pair outside the rule alone; without a required index it keeps step 1 (every bounds pair refused)
-  required mark, and without the filter of the required keys a measurement without a required cell certifies.
-* ``roles_match_points``: the bound points of the required cells put each corrected bound role of the facts
-  on its side of the range.
+  expression shapes, CAST and TRY_CAST, the literal shape of the literal families): just inside and just outside each
+  bound that the source reaches, the binary64 neighbours of a grid midpoint, the decimal tie, the second and day
+  carries, and the facts examples (CAST(1.00105E0 AS smallmoney) is 1.0010, CAST(CAST(-53691 AS int) AS datetime)
+  raises Msg 8115); a literal is its SQL Server source value and takes the plan of the run-time value, also in
+  TRY_CAST; the T-SQL parses and translates with no internal refusal.
+* ``required_rule``: the generator certifies a key with complete required cells (the mark "required:<cells>"), refuses
+  it when a required cell is missing, fails on the engine, or has a SQL Server result that the model does not give,
+  keeps the parameter classes of the complete keys only, refuses an "assign" entry of a bounds pair of its own, and
+  leaves a pair outside the rule alone; without a required index it refuses every bounds pair. Control: without the
+  filter of the required keys, a measurement without a required cell certifies.
+* ``roles_match_points``: the bound points of the required cells put each corrected bound role of the facts on its
+  side of the range.
 * ``reference_compare``: the compare of a SQL Server reference with the model reads the texts of the harness.
-* ``table_state``: the committed table is the state of a step: before step 4 every entry of a step-1 pair is
-  refused; a table of step 4 certifies a CAST or TRY_CAST entry of a planned pair only with the required mark.
+* ``table_state``: the committed table refuses every entry of a bounds pair, or it certifies a CAST or TRY_CAST entry
+  of a planned pair only with the required mark.
 * ``required_evidence``: a key certifies only from complete evidence: its class pairs only, and each evidence field of
-a required row, removed or changed, refuses the key.
+  a required row, removed or changed, refuses the key.
 
-``required_verdict`` is the check of the pinned conversions of groups GB, GV and GX: certified exactly when the
-required evidence exists.
+``required_verdict`` is the check of the pinned conversions of other groups: certified exactly when the required
+evidence exists.
 """
 
 import ast
 import contextlib
 import datetime
 import hashlib
-import importlib.util
 import io
 import json
 import math
@@ -42,19 +41,10 @@ import tempfile
 from fractions import Fraction
 from pathlib import Path
 
-_TOOL = {}
+from .helpers import refused, sql_of, tool
+
+_CELLS = []
 BOUNDS = "bounds and the grid"
-
-
-def _reads(env):
-    module = _TOOL.get("reads")
-    if module is None:
-        path = env.tool_dir / "tools" / "tsql_read_cast_matrix.py"
-        spec = importlib.util.spec_from_file_location("tsql_read_cast_matrix_gq", str(path))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _TOOL["reads"] = module
-    return module
 
 
 def _facts(env):
@@ -65,10 +55,9 @@ def _facts(env):
 
 
 def _cells(env):
-    found = _TOOL.get("cells")
-    if found is None:
-        found = _TOOL["cells"] = _reads(env).required_cells()
-    return found
+    if not _CELLS:
+        _CELLS.append(tool("tsql_read_cast_matrix").required_cells())
+    return _CELLS[0]
 
 
 def required_verdict(env, text, target, mode, source, target_type, syntax, shape, sql_ok=None):
@@ -76,18 +65,18 @@ def required_verdict(env, text, target, mode, source, target_type, syntax, shape
     required mark of complete cells, and then the translation goes through (``sql_ok`` of its SQL); an entry that
     does not certify it refuses the translation (R25), with the text of the bounds when the bounds rule refused it."""
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     result = env.translate(text, target, mode)
     entry = tc.lookup(source, target_type, target, mode, syntax, shape=shape)
     state, count = reads.required_mark(entry)
     if entry is not None and entry.recipe != tc.RECIPE_REFUSE:
         ok = state == "certified" and count > 0 and result.ok and (sql_ok is None or sql_ok(result.sql or ""))
     else:
-        ok = not result.ok and result.refusal.id == "R25" and (
+        ok = refused(result) and (
             entry is None or BOUNDS not in entry.validation or BOUNDS in result.refusal.message)
     detail = (entry.recipe if entry is not None else None, (entry.evidence[:2] if entry is not None else None),
               state, (result.refusal.id, result.refusal.message[:160]) if not result.ok
-              else " ".join((result.sql or "").split())[:200])
+              else sql_of(result)[:200])
     return ok, detail
 
 
@@ -114,7 +103,7 @@ def _value(cell):
 
 
 def required_cover(env):
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     tf = _facts(env)
     cells = _cells(env)
     ids = [c["id"] for c in cells]
@@ -261,7 +250,7 @@ def required_cover(env):
                 sqlglot.parse_one(c["type_probe"], read=tsql_dialects.TsqlX)
         except Exception as exc:
             broken.append((c["id"], repr(exc)[:100]))
-    env.check("the T-SQL and the type probe of the required cells parse (%d sampled cells)" % len(sample),
+    env.check("the T-SQL and the type query of the required cells parse (%d sampled cells)" % len(sample),
               not broken, broken[:3])
     internal = []
     for c in cells[::401]:
@@ -275,7 +264,7 @@ def required_cover(env):
 
 def roles_match_points(env):
     from .gp import role_rows
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     tf = _facts(env)
     data = json.loads((env.tool_dir / "tools" / "tsql_target_facts.json").read_text(encoding="utf-8"))
     rows = role_rows(tf, data)
@@ -364,7 +353,7 @@ def _state(tc, reads, table, source, target, shape, syntax="cast", mode="read", 
 
 def required_rule(env):
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     cells = _cells(env)
     index = reads.required_index(cells)
     money = [c for c in cells if c["source"] == "float" and c["type"] == "smallmoney" and c["shape"] == "req_col"
@@ -424,7 +413,7 @@ def required_rule(env):
               and bool(raises) and bool(values), (got, len(raises), len(values)))
 
     narrow, _, _ = _table(tc, reads, [entry], full, None)
-    env.check("generator: without a required index the step-1 cut stays (every entry of a bounds pair refused, "
+    env.check("generator: without a required index the first cut stays (every entry of a bounds pair refused, "
               "evidence bounds_scope)", _state(tc, reads, narrow, "float", "smallmoney", "column")
               == (tc.RECIPE_REFUSE, None, True))
 
@@ -476,7 +465,7 @@ def required_rule(env):
 
 def pinned_verdict(env):
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     text = "SELECT CAST(s_flt AS decimal(10,2)) AS v FROM w_matrix"
     args = ("postgres", "read", "float", "decimal(10,2)", "cast", "column")
     kept = {k: v for k, v in tc.CONVERSIONS.items()
@@ -492,17 +481,13 @@ def pinned_verdict(env):
     env.check("negative control of the pinned checks: an entry certified without the required mark fails the "
               "report, the mark of complete cells passes it (the translation goes through), and a mark of the "
               "required refusal on a certified entry fails it", got == [False, True, False], got)
-    real = reads.RequiredCheck.filter
-    reads.RequiredCheck.filter = lambda self, entry, shape, passes: (passes, [], 0)
-    try:
+    with env.patched("filter", lambda self, entry, shape, passes: (passes, [], 0), reads.RequiredCheck):
         cells = _cells(env)
         money = [c for c in cells if c["source"] == "float" and c["type"] == "smallmoney"
                  and c["shape"] == "req_col" and c["syntax"] == "cast"]
         entry = tc.Conversion("float", "smallmoney", "postgres", tc.ANY, "cast", "x00_money_cast", evidence=("seed",))
         table, _, _ = _table(tc, reads, [entry], [_measured(c) for c in money[1:]]
                              + [_plain("p1", "col", "float", "smallmoney")], reads.required_index(cells))
-    finally:
-        reads.RequiredCheck.filter = real
     env.check("mutant: without the filter of the required keys a measurement without one required cell certifies the "
               "key (the rule is what refuses it)",
               _state(tc, reads, table, "float", "smallmoney", "column")[0] == "x00_money_cast")
@@ -517,7 +502,7 @@ def _measurement(path):
 
 
 def reference_compare(env):
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
 
     def cell(target, expect):
         return {"type": target, "required": {"expect": expect}}
@@ -552,7 +537,7 @@ def reference_compare(env):
 
 def table_state(env):
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     label = _measurement(env.tool_dir / "tsql_translator" / "tsql_convert_allow.py")
     entries = list(tc.CONVERSIONS.values())
     if reads.REQUIRED_LABEL in label:
@@ -561,14 +546,15 @@ def table_state(env):
         unmarked = [e.key for e in planned if e.recipe != tc.RECIPE_REFUSE
                     and reads.required_mark(e)[0] != "certified"]
         textless = [e.key for e in planned if reads.required_mark(e)[0] == "refused" and BOUNDS not in e.validation]
-        env.check("the table of step 4 certifies a CAST or TRY_CAST entry of a planned pair only with the mark of "
-                  "complete required cells, and its refusals by the rule carry the bounds text (%d planned entries)"
+        env.check("the table with required cells certifies a CAST or TRY_CAST entry of a planned pair only with the "
+                  "mark of complete required cells, and its refusals by the rule carry the bounds text (%d planned "
+                  "entries)"
                   % len(planned), planned and not unmarked and not textless, (unmarked[:4], textless[:4]))
         return
     open_pairs = [e.key for e in entries if e.recipe != tc.RECIPE_REFUSE
                   and reads._bounds_pair(e.source, e.target_type, tc)]
     marked = [e.key for e in entries if reads.required_mark(e)[0] is not None]
-    env.check("the table before step 4 (label without '%s') refuses every entry of a step-1 bounds pair and has no "
+    env.check("a table without required cells (label without '%s') refuses every entry of a bounds pair and has no "
               "required mark"
               % reads.REQUIRED_LABEL, not open_pairs and not marked, (open_pairs[:4], marked[:4]))
 
@@ -588,7 +574,7 @@ def required_evidence(env):
     key: the measured source type (no fallback to the declared type), the SQL Server record, the error number of an
     expected raise, the target result, the T-SQL text, the engine and the class pair; the other key stays certified."""
     from tsql_translator import tsql_convert as tc
-    reads = _reads(env)
+    reads = tool("tsql_read_cast_matrix")
     index = reads.required_index(_cells(env))
     first = _pair_cells(reads, tc, index, "decimal(9,2)", "decimal(5,0)")
     second = _pair_cells(reads, tc, index, "decimal(28,2)", "decimal(20,4)")

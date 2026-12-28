@@ -1,18 +1,18 @@
 """Run-time provenance of conversions and type marks in the T-SQL translator.
 
-The conversion owner (``tsql_convert``, ``tsql_expr.lower_cast``) and the type owner (``tsql_expr.sql_type``) are
+The conversion owner (``tsql_convert``, ``tsql_casts.lower_cast``) and the type owner (``tsql_types.sql_type``) are
 the only places that decide a conversion or a T-SQL type. A static freeze of their builders by function name lets a
 new builder pass. This module puts the guarantee
 in the run time: every target conversion node and every T-SQL type mark records who made it, and the final checks of
-``tsql_expr.final_cast_check`` refuse (R25 internal) a node that no owner made.
+``tsql_final.final_cast_check`` refuse (R25 internal) a node that no owner made.
 
 The mark (``MARK`` in ``node.meta``) is a pair (scope, site):
 
-* ``scope`` is the owner of the innermost open ``owner_scope`` of the thread (``current``): ``tsql_expr.lower_cast``
+* ``scope`` is the owner of the innermost open ``owner_scope`` of the thread (``current``): ``tsql_casts.lower_cast``
   opens it around the lowering that the conversion table names (the recipe name), so a node built there is the
   conversion owner's, whatever helper builds it.
 * ``site`` is the builder site, ``"<module file>:<top-level function>"`` (``"<module>"`` for module-level code): the
-  nearest frame of a translator module (a ``tsql*.py`` file of the tool directory, not this module) that is not a
+  nearest frame of a translator module (a ``tsql*.py`` file of the package, not this module) that is not a
   builder helper (``HELPERS``: ``fn``, ``cast_to``, ``typed_null``, ``own``, ``set_type``, ``_template``, ``_node``,
   ``typed_literal``), so a delegation through a helper is the caller's site.
 
@@ -22,7 +22,7 @@ the call sites and reviewed in its diff). The kinds: "cast" (``exp.Cast``, ``exp
 ``cast_to``, ``typed_null``, a ``_template`` text with CAST), "type" (``set_type``, ``own`` with a type, a store to
 ``.type``), "fn:<NAME>" (``fn`` of a target conversion function, ``CONVERSION_FUNCTIONS``; "fn:*" for a name that the
 scan cannot read) and "date". The D rules lower the casts that the conversion owner left to them inside the scope "date"
-(``tsql_dates._cast_rule``, ``d23_cast``); the edge pass runs inside the scope "edges" (``tsql_edges.elaborate``).
+(``tsql_date_casts._cast_rule``, ``d23_cast``); the edge pass runs inside the scope "edges" (``tsql_edges.elaborate``).
 
 Switch: the provenance runs only inside ``instrumented()`` (the checks open it; the environment variable
 ``TSQL_TRANSLATOR_PROVENANCE=1`` and ``instrument_process()`` open it for a whole process). It replaces the
@@ -32,17 +32,17 @@ class, writes no mark, and the final check skips the provenance (``active``). Ea
 its start and keeps it to its end (``translation``), so another thread that opens or closes ``instrumented()``
 meanwhile changes nothing in it.
 
-Who marks: ``tsql_expr.fn`` (a conversion function name) and ``tsql_expr.cast_to`` call ``mark``; the constructors
+Who marks: ``tsql_nodes.fn`` (a conversion function name) and ``tsql_nodes.cast_to`` call ``mark``; the constructors
 of the watched classes (``watch``: ``exp.Cast`` and its subclasses ``exp.TryCast`` and ``exp.JSONCast``, and
-``tsql_dates.DateSql``, while instrumented) mark the node they build; the setter of ``Expression.type`` records the site of a write from a translator frame in
-``TYPE_MARK`` (``set_type`` and ``own`` are helpers, so the site is their caller; a pipeline or library write keeps
-the mark that the node had). ``tsql_expr.sql_type`` honours a ``tsql_type`` mark only when ``type_owned`` says that
-an owner wrote it; an unowned mark is recorded (``unowned``) and refused by the final check. ``node.copy()`` keeps
-both marks (``meta`` is copied).
+``tsql_date_nodes.DateSql``, while instrumented) mark the node they build; the setter of ``Expression.type`` records the
+site of a write from a translator frame in ``TYPE_MARK`` (``set_type`` and ``own`` are helpers, so the site is their
+caller; a pipeline or library write keeps the mark that the node had). ``tsql_types.sql_type`` honours a ``tsql_type``
+mark only when ``type_owned`` says that an owner wrote it; an unowned mark is recorded (``unowned``) and refused by the
+final check. ``node.copy()`` keeps both marks (``meta`` is copied).
 
 ``FINAL_CLASSES`` and ``FINAL_FUNCTIONS`` of ``tsql_owner_sites`` are the node-class whitelist of the final tree for
 each target: the classes of the user's nodes and the T-SQL names of the user's function calls that may reach the
-generator as they were parsed (``tsql_expr.final_cast_check``). ``RULE_FUNCTIONS`` holds the names that the rule
+generator as they were parsed (``tsql_final.final_cast_check``). ``RULE_FUNCTIONS`` holds the names that the rule
 modules write: the final check reads it only for a user call that a rule renamed.
 """
 
@@ -67,8 +67,9 @@ CONVERSION_FUNCTIONS = frozenset({
     "TO_NUMBER", "TO_CHAR", "TO_NCHAR", "TO_CLOB", "TO_NCLOB", "TO_DATE", "TO_TIMESTAMP", "TO_TIMESTAMP_TZ",
     "TO_BINARY_DOUBLE", "TO_BINARY_FLOAT", "TO_HEX", "FROM_TZ"})
 HELPERS = frozenset({
-    ("tsql_expr.py", "fn"), ("tsql_expr.py", "cast_to"), ("tsql_expr.py", "typed_null"), ("tsql_expr.py", "own"),
-    ("tsql_base.py", "set_type"), ("tsql_query.py", "_template"), ("tsql_dates.py", "_node"),
+    ("tsql_nodes.py", "fn"), ("tsql_nodes.py", "cast_to"), ("tsql_nodes.py", "typed_null"), ("tsql_nodes.py", "own"),
+    ("tsql_nodes.py", "to_binary"),
+    ("tsql_base.py", "set_type"), ("tsql_nodes.py", "_template"), ("tsql_date_nodes.py", "_node"),
     ("tsql_literals.py", "typed_literal")})
 SELF_FILES = frozenset({"tsql_owner.py", "tsql_owner_sites.py"})
 MODULE_FILE = re.compile(r"^tsql(_[A-Za-z0-9_]+)?\.py$")
@@ -108,7 +109,7 @@ def current():
 
 
 def _module_file(frame):
-    """The file name of the translator module of ``frame`` (``tsql*.py`` in the tool directory, not this module), or
+    """The file name of the translator module of ``frame`` (``tsql*.py`` in the package, not this module), or
     None for any other code (SQLGlot, the standard library, the checks and tools)."""
     namespace = frame.f_globals
     key = (namespace.get("__name__"), namespace.get("__file__"))
@@ -133,7 +134,7 @@ def site_of(frame):
         base = _module_file(frame)
         if base is not None:
             code = frame.f_code
-            qualname = getattr(code, "co_qualname", code.co_name)
+            qualname = code.co_qualname
             if (base, qualname) not in HELPERS:
                 top = qualname.split(".", 1)[0]
                 return "%s:%s" % (base, "<module>" if top.startswith("<") else top)
@@ -278,7 +279,7 @@ watch_when_instrumented(exp.Cast, KIND_CAST)
 def active():
     """True while the provenance is on: in a translation, the mode that it read at its start (``translation``);
     elsewhere, while it is instrumented (``instrumented``). The marks are written and the final check of
-    ``tsql_expr.final_cast_check`` reads them. Off by default: a translation then changes no SQLGlot class."""
+    ``tsql_final.final_cast_check`` reads them. Off by default: a translation then changes no SQLGlot class."""
     mode = getattr(_STATE, "mode", None)
     return _INSTRUMENTED > 0 if mode is None else mode
 
@@ -306,8 +307,8 @@ def translation():
 
 def _install():
     """Wrap the setter of ``Expression.type`` and watch the classes of ``_WATCH_LIST`` (``exp.Cast``, with its
-    subclasses ``exp.TryCast`` and ``exp.JSONCast``, and the D-rule class ``tsql_dates.DateSql``); keep the original
-    attributes for ``_uninstall``."""
+    subclasses ``exp.TryCast`` and ``exp.JSONCast``, and the D-rule class ``tsql_date_nodes.DateSql``); keep the
+    original attributes for ``_uninstall``."""
     prop = exp.Expression.__dict__["type"]
     _SAVED["type"] = prop
     exp.Expression.type = property(prop.fget, _type_setter(prop), prop.fdel, prop.__doc__)

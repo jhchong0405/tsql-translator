@@ -1,10 +1,8 @@
-"""Static checks of group i7 (no engine, no database).
+"""Static checks of the constants that SQL Server rejects or folds: GROUP BY keys, bit, int and float DEFAULT values,
+the third argument of ROUND, the range of a real, and the offset type of LAG. No engine, no database.
 """
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
+from .helpers import refused, sql_of
 
 GROUP_REFUSED = (
     ("DECLARE @a int = 1; SELECT customer_id, COUNT(*) AS n FROM customers GROUP BY customer_id, @a", "Msg 164"),
@@ -90,7 +88,7 @@ def constant_keys(env):
             message = result.refusal.message if not result.ok else ""
             env.check("%s: %s is refused (%s)" % (target, text[-70:], needle),
                       not result.ok and result.refusal.id == "R25" and needle in message,
-                      message or _flat(result.sql)[:200])
+                      message or sql_of(result)[:200])
     for text in GROUP_KEPT + ORDER_KEPT:
         for target in env.targets:
             result = env.translate(text, target)
@@ -102,28 +100,29 @@ def constant_keys(env):
     result = env.translate(GROUP_QUERY_VARIABLE.replace("GROUP BY order_id + @k", "GROUP BY @k"), "postgres")
     env.check("postgres: GROUP BY @k with @k from a query is refused (Msg 164)",
               not result.ok and "Msg 164" in result.refusal.message,
-              result.refusal.message[:200] if not result.ok else _flat(result.sql)[-120:])
+              result.refusal.message[:200] if not result.ok else sql_of(result)[-120:])
     result = env.translate("DECLARE @a int = 2; SELECT customer_id, name FROM customers GROUP BY customer_id, name, "
                            "@a", "postgres")
     env.check("postgres: GROUP BY .., @a (2) is refused, never GROUP BY .., 2 (a column number)",
-              not result.ok, "" if not result.ok else _flat(result.sql)[-120:])
+              refused(result), result.refusal or sql_of(result)[-120:])
 
 
 BIT_DEFAULTS = (
     ("CREATE TABLE t_g7b1 (id int, a bit DEFAULT 0.4)", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
-    ("CREATE TABLE t_g7b2 (id int, a bit DEFAULT 'true')", "A NUMBER(1) DEFAULT 1 ", None),
-    ("CREATE TABLE t_g7b4 (id int, a bit DEFAULT 'false')", "A NUMBER(1) DEFAULT 0 ", None),
+    ("CREATE TABLE t_g7b2 (id int, a bit DEFAULT 'true')", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
+    ("CREATE TABLE t_g7b4 (id int, a bit DEFAULT 'false')", "A NUMBER(1) DEFAULT 0 ", "a boolean DEFAULT FALSE"),
     ("CREATE TABLE t_g7b3 (id int, a bit DEFAULT 2)", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
     ("CREATE TABLE t_g7b5 (id int, a bit DEFAULT -1)", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
-    ("CREATE TABLE t_g7b9 (id int, a bit DEFAULT (1 + 1))", "<> 0 THEN 1 ELSE 0 END", None),
-    ("CREATE TABLE t_g7b15 (id int, a bit DEFAULT (0.1 * 3))", "<> 0 THEN 1 ELSE 0 END", None),
-    ("CREATE TABLE t_g7b12 (id int, a bit DEFAULT ' TRUE ')", "A NUMBER(1) DEFAULT 1 ", None),
-    ("CREATE TABLE t_g7b8 (id int, a bit DEFAULT 'abc')", "A NUMBER(1) DEFAULT 'abc'", None),
+    ("CREATE TABLE t_g7b9 (id int, a bit DEFAULT (1 + 1))", "<> 0 THEN 1 ELSE 0 END", "a boolean DEFAULT TRUE"),
+    ("CREATE TABLE t_g7b15 (id int, a bit DEFAULT (0.1 * 3))", "<> 0 THEN 1 ELSE 0 END",
+     "a boolean DEFAULT TRUE"),
+    ("CREATE TABLE t_g7b12 (id int, a bit DEFAULT ' TRUE ')", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
     ("CREATE TABLE t_g7b13 (id int, a bit DEFAULT 1)", "A NUMBER(1) DEFAULT 1 ", "a boolean DEFAULT TRUE"),
     ("CREATE TABLE t_g7b14 (id int, a bit DEFAULT 0)", "A NUMBER(1) DEFAULT 0 ", "a boolean DEFAULT FALSE"),
     ("ALTER TABLE w_edge ADD CONSTRAINT df_g7a1 DEFAULT 2 FOR e_bit", "MODIFY (E_BIT DEFAULT 1)",
      "e_bit SET DEFAULT TRUE"),
-    ("ALTER TABLE w_edge ADD CONSTRAINT df_g7a2 DEFAULT 'true' FOR e_bit", "MODIFY (E_BIT DEFAULT 1)", None),
+    ("ALTER TABLE w_edge ADD CONSTRAINT df_g7a2 DEFAULT 'true' FOR e_bit", "MODIFY (E_BIT DEFAULT 1)",
+     "e_bit SET DEFAULT TRUE"),
     ("ALTER TABLE w_edge ADD CONSTRAINT df_g7a3 DEFAULT 0.4 FOR e_bit", "MODIFY (E_BIT DEFAULT 1)",
      "e_bit SET DEFAULT TRUE"),
     ("ALTER TABLE t_g7a4 ADD e_nb bit NOT NULL CONSTRAINT df_g7a4 DEFAULT 0.4", "ADD E_NB NUMBER(1) DEFAULT 1 NOT NULL",
@@ -138,21 +137,23 @@ def bit_defaults(env):
     stores 1 for ``bit DEFAULT 0.4``, ``2``, ``-1``, ``(1 + 1)``, ``(0.1 * 3)``, ``'true'`` and ``' TRUE '`` and 0
     for ``'false'``, also through ``ADD CONSTRAINT .. DEFAULT .. FOR`` and for the existing rows of ``ADD e_nb bit NOT
     NULL CONSTRAINT df DEFAULT 0.4``; Oracle NUMBER(1) stored 0, raised ORA-02290 (the bit CHECK) or ORA-01722. A
-    bit DEFAULT on Oracle gets the X15 value of an INSERT; a text that SQL Server cannot convert stays (``'abc'``:
-    Msg 245 and ORA-01722 at the INSERT that uses it). Oracle has no named DEFAULT (``CONSTRAINT df DEFAULT v``
-    raised ORA-02253): the name goes; PostgreSQL keeps it. PostgreSQL keeps its K01 / K06 booleans."""
+    bit DEFAULT on Oracle gets the X15 value of an INSERT; a text that SQL Server cannot convert is refused (``'abc'``:
+    Msg 245 at the INSERT that uses it, ORA-01722 at the CREATE). Oracle has no named DEFAULT (``CONSTRAINT df DEFAULT
+    v`` raised ORA-02253): the name goes; PostgreSQL keeps it. PostgreSQL keeps its K01 / K06 booleans."""
     for text, ora, pg in BIT_DEFAULTS:
         for target, needle in (("oracle", ora), ("postgres", pg)):
-            if needle is None:
-                continue
             result = env.translate(text, target, mode="write")
-            sql = _flat(result.sql).upper() if result.ok and target == "oracle" else _flat(result.sql)
+            sql = sql_of(result).upper() if result.ok and target == "oracle" else sql_of(result)
             env.check("%s: %s gives %s" % (target, text[-60:], needle), result.ok and (
                 needle.upper() if target == "oracle" else needle) in sql,
                 result.refusal.message[:200] if not result.ok else sql[-200:])
+    for target in env.targets:
+        result = env.translate("CREATE TABLE t_g7b8 (id int, a bit DEFAULT 'abc')", target, mode="write")
+        env.check("%s: the bit DEFAULT 'abc' is refused" % target, not result.ok
+                  and "of the bit column a" in result.refusal.message, result.refusal or result.sql)
     result = env.translate("CREATE TABLE t_g7n1 (id int, a int CONSTRAINT df_g7n1 DEFAULT 0)", "oracle", mode="write")
     env.check("oracle: a named DEFAULT loses its name (ORA-02253)", result.ok and "DF_G7N1" not in
-              _flat(result.sql).upper(), _flat(result.sql) if result.ok else result.refusal.message[:200])
+              sql_of(result).upper(), sql_of(result) if result.ok else result.refusal.message[:200])
 
 
 INT_DEFAULT_REFUSED = (
@@ -189,7 +190,7 @@ def int_defaults(env):
         result = env.translate(text, "oracle", mode="write")
         env.check("oracle: %s DEFAULT %s is refused (%s)" % (column, value, needle),
                   not result.ok and result.refusal.id == "R25" and needle in result.refusal.message,
-                  result.refusal.message[:200] if not result.ok else _flat(result.sql)[-160:])
+                  result.refusal.message[:200] if not result.ok else sql_of(result)[-160:])
         result = env.translate(text, "postgres", mode="write")
         env.check("postgres: %s DEFAULT %s translates (raises at the INSERT)" % (column, value), result.ok,
                   result.refusal.message[:200] if not result.ok else "")
@@ -203,7 +204,7 @@ def int_defaults(env):
                  "ALTER TABLE t_g7a6 ADD e_n int NOT NULL CONSTRAINT df_g7a6 DEFAULT (2147483647 + 1)"):
         result = env.translate(text, "oracle", mode="write")
         env.check("oracle: %s is refused (Msg 8115)" % text[:70], not result.ok and "Msg 8115" in
-                  result.refusal.message, result.refusal.message[:200] if not result.ok else _flat(result.sql))
+                  result.refusal.message, result.refusal.message[:200] if not result.ok else sql_of(result))
 
 
 ROUND_KINDS = (
@@ -227,7 +228,7 @@ def round_function_kind(env):
             result = env.translate(text, target)
             ok = result.ok if accepted else (not result.ok and "Msg 8116" in result.refusal.message)
             env.check("%s: %s %s" % (target, text, "translates" if accepted else "is refused (Msg 8116)"), ok,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[:160])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[:160])
 
 
 FLOAT_DEFAULTS = (
@@ -253,7 +254,7 @@ def float_default_types(env):
         else:
             env.check("oracle: float DEFAULT %s is refused (%s)" % (value, needle),
                       not result.ok and needle in result.refusal.message,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[-160:])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[-160:])
     result = env.translate("CREATE TABLE t_g7f (id int, a int DEFAULT (2.5E0 + 1 / 2))", "oracle", mode="write")
     env.check("oracle: int DEFAULT (2.5E0 + 1 / 2) translates (2.5, stored as 2)", result.ok,
               result.refusal.message[:200] if not result.ok else "")
@@ -278,16 +279,16 @@ def unknown_table_default(env):
         for target, needle in (("oracle", ora), ("postgres", pg)):
             result = env.translate(text, target, mode="write")
             env.check("%s: %s translates as K06 wrote it" % (target, text[:70]),
-                      result.ok and needle in _flat(result.sql),
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql))
+                      result.ok and needle in sql_of(result),
+                      result.refusal.message[:200] if not result.ok else sql_of(result))
     result = env.translate("ALTER TABLE no_such ADD CONSTRAINT df DEFAULT (2147483647 + 1) FOR a", "oracle",
                            mode="write")
     env.check("oracle: an unknown table DEFAULT (2147483647 + 1) is refused (Msg 8115)",
               not result.ok and "Msg 8115" in result.refusal.message,
-              result.refusal.message[:200] if not result.ok else _flat(result.sql))
+              result.refusal.message[:200] if not result.ok else sql_of(result))
     result = env.translate("ALTER TABLE w_edge ADD CONSTRAINT df DEFAULT 2.7 FOR e_int", "oracle", mode="write")
     env.check("oracle: a known int column still converts its DEFAULT (TRUNC)", result.ok and "TRUNC(2.7)" in
-              _flat(result.sql), result.refusal.message[:200] if not result.ok else _flat(result.sql))
+              sql_of(result), result.refusal.message[:200] if not result.ok else sql_of(result))
 
 
 def real_range_bound(env):
@@ -305,11 +306,11 @@ def real_range_bound(env):
                             ("SELECT TRY_CAST(CAST(1E16 AS real) AS money) AS v", "9999999999999998.0")):
             ora = env.translate(text, "oracle")
             pg = env.translate(text, "postgres")
-            env.check("oracle: %s compares with %sD" % (text, bound), ora.ok and "<= %sD " % bound in _flat(ora.sql),
-                      ora.refusal.message[:200] if not ora.ok else _flat(ora.sql)[:200])
-            env.check("postgres: %s compares with %s" % (text, bound), pg.ok and "<= %s " % bound in _flat(pg.sql)
-                      and "<= %sD" % bound not in _flat(pg.sql),
-                      pg.refusal.message[:200] if not pg.ok else _flat(pg.sql)[:200])
+            env.check("oracle: %s compares with %sD" % (text, bound), ora.ok and "<= %sD " % bound in sql_of(ora),
+                      ora.refusal.message[:200] if not ora.ok else sql_of(ora)[:200])
+            env.check("postgres: %s compares with %s" % (text, bound), pg.ok and "<= %s " % bound in sql_of(pg)
+                      and "<= %sD" % bound not in sql_of(pg),
+                      pg.refusal.message[:200] if not pg.ok else sql_of(pg)[:200])
     finally:
         tsql_convert.install(before)
 
@@ -357,19 +358,17 @@ INT_PARAMETER_RAISES = (
 
 
 def lag_offset_type(env):
-    """The offset of LAG and LEAD is a bigint parameter (3000000000,
-3000000000.0, 3E9 and
-    9223372036854775807 give NULL or the default on every row; the int cast raised on both targets), negative raises
-    Msg 8730 (PostgreSQL read LAG(x, -1) as LEAD), past the bigint range Msg 8115, LEAD within the row count of the
-    bigint maximum Msg 8115, a NULL offset gives the default (PostgreSQL gave NULL). PostgreSQL has only lag(x,
-    integer): a constant offset is its int literal (at most 2147483647), another offset gets the guarded CAST AS
-    INT. LEFT, RIGHT, REPLICATE, SPACE, STUFF, CHARINDEX and ROUND keep their int parameter: 3000000000 raises Msg
-    8115 there, also for a bigint value (Oracle gave 'abc'
-    for LEFT('abc', CAST(3000000000 AS bigint)))."""
+    """The offset of LAG and LEAD is a bigint parameter (3000000000, 3000000000.0, 3E9 and 9223372036854775807 give
+    NULL or the default on every row; the int cast raised on both targets), negative raises Msg 8730 (PostgreSQL read
+    LAG(x, -1) as LEAD), past the bigint range Msg 8115, LEAD within the row count of the bigint maximum Msg 8115, a
+    NULL offset gives the default (PostgreSQL gave NULL). PostgreSQL has only lag(x, integer): a constant offset is
+    its int literal (at most 2147483647), another offset gets the guarded CAST AS INT. LEFT, RIGHT, REPLICATE, SPACE,
+    STUFF, CHARINDEX and ROUND keep their int parameter: 3000000000 raises Msg 8115 there, also for a bigint value
+    (Oracle gave 'abc' for LEFT('abc', CAST(3000000000 AS bigint)))."""
     for text, ora, pg in LAG_TRANSLATED:
         for target, needle in (("oracle", ora), ("postgres", pg)):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s has %s" % (target, text[:60], needle[:40]), result.ok and needle in sql,
                       result.refusal.message[:200] if not result.ok else sql[:300])
     for text, needle in LAG_REFUSED:
@@ -377,16 +376,16 @@ def lag_offset_type(env):
             result = env.translate(text, target)
             env.check("%s: %s is refused (%s)" % (target, text[:70], needle),
                       not result.ok and needle in result.refusal.message,
-                      result.refusal.message[:200] if not result.ok else _flat(result.sql)[:200])
+                      result.refusal.message[:200] if not result.ok else sql_of(result)[:200])
     for text in INT_PARAMETER_RAISES:
         for target in env.targets:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s keeps the int range guard" % (target, text), result.ok and "+ 10" in sql,
                       result.refusal.message[:200] if not result.ok else sql[:300])
     for target, needle in (("oracle", "BETWEEN -2147483648 AND 2147483647"), ("postgres", "AS BIGINT) AS INT)")):
         result = env.translate("SELECT LEFT('abc', CAST(3000000000 AS bigint)) AS v", target)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: a bigint count of LEFT gets the int conversion (%s)" % (target, needle),
                   result.ok and needle in sql, result.refusal.message[:200] if not result.ok else sql[:300])
 

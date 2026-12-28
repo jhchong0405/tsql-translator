@@ -1,11 +1,13 @@
-"""Static checks of group ix, each by its translation needle or refusal. No engine: the engine proof is the corpus
-cases.
+"""Static checks of a real compared with a subquery, of binary to int, of the assign shapes and of the money texts,
+each by its translation needle or refusal. No engine: the engine proof is the corpus cases.
 """
 import re
 
+from .helpers import sql_of
+
 QUANTIFIED_FORMS = (
     ("SELECT CASE WHEN e.e_real >= ALL (SELECT CAST('17' AS smallint)) THEN 'ge' ELSE 'lt' END AS v FROM w_edge AS e",
-     r">= ALL \( SELECT CAST\(17 AS REAL\) \)"),
+     r">= ALL \( SELECT CAST\(CAST\(17 AS SMALLINT\) AS REAL\) \)"),
     ("SELECT CASE WHEN e.e_vc >= ALL (SELECT CAST('1.5' AS float(24))) THEN 'ge' ELSE 'lt' END AS v FROM w_edge AS e",
      r">= ALL \( SELECT CAST\('1\.5' AS REAL\) \)"),
     ("SELECT CASE WHEN CAST(16777216 AS real) IN (SELECT 16777217) THEN 1 ELSE 0 END AS v",
@@ -17,20 +19,16 @@ QUANTIFIED_FORMS = (
 )
 
 
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
 def quantified_real(env):
     """The measurement (cells rci_all_*, 16 ERR_CLASS and 107 LOUD on PostgreSQL; measured on SQL Server
-    2022 in cases/ix.txt): X05 wrapped the ANY or ALL node itself in CAST(.. AS REAL) when the other side of the
+    2022): X05 wrapped the ANY or ALL node itself in CAST(.. AS REAL) when the other side of the
     compare was real, and the bit hook wrote CAST(CAST(ALL (..) AS INT) AS REAL), a syntax error; an IN subquery
     kept its int output, which PostgreSQL compares with the real in double precision (CAST(16777216 AS real) IN
     (SELECT 16777217) is 1 on SQL Server, 0 on PostgreSQL). The output value of the subquery is the operand; a
     subquery with no one output value is R25."""
     for text, needle in QUANTIFIED_FORMS:
         result = env.translate(text, "postgres")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("postgres: %s converts the output of the subquery to real" % text,
                   result.ok and re.search(needle, flat) is not None and "CAST(ALL" not in flat
                   and "CAST(CAST(ALL" not in flat, result.refusal or flat[-300:])
@@ -39,7 +37,7 @@ def quantified_real(env):
     result = env.translate(text, "postgres")
     env.check("postgres: %s is R25 (no one output value)" % text,
               not result.ok and result.refusal.id == "R25" and "no one output value" in result.refusal.message,
-              result.refusal or _flat(result.sql)[-300:])
+              result.refusal or sql_of(result)[-300:])
 
 
 BINARY_INT_FORMS = (
@@ -60,7 +58,7 @@ BINARY_INT_FORMS = (
 
 
 def binary_int(env):
-    """The required cells (measured on SQL Server 2022 and the engines in cases/ix2.txt): Oracle converts
+    """The required cells (measured on SQL Server 2022 and the engines): Oracle converts
     a BINARY_FLOAT to NUMBER at 9 significant digits and a BINARY_DOUBLE at 17, so CAST(CAST(-2147483648 AS real) AS
     int) gave -2147483650 and CAST(9223372036854774784E0 AS bigint) 9223372036854774800 (SILENT); the range test
     BETWEEN -2147483648 AND 2147483647 of a real compares in binary, where 2147483647 is 2^31, so 2^31 passed (SQL
@@ -69,7 +67,7 @@ def binary_int(env):
     literal folds to the integer of the plan."""
     for target, text, needles, absent in BINARY_INT_FORMS:
         result = env.translate(text, target)
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("%s: %s has %s" % (target, text, "; ".join(needles)),
                   result.ok and all(n in flat for n in needles) and not any(a in flat for a in absent),
                   result.refusal or flat[:400])
@@ -86,7 +84,7 @@ WRITE_SHAPE_FORMS = (
 
 def write_shape(env):
     """The generated table certifies the "assign" entry of a planned pair per shape and refuses its entry
-    with no shape. The conversion point asked the table with no shape (``_assign_entries``), so every write
+    with no shape. The conversion point asked the table with no shape (``_assign_entry``), so every write
     of a planned pair got a CAST (``a int DEFAULT 0`` was ``DEFAULT CAST(0 AS NUMBER(10))``), and a variable that V01
     wrote as a literal looked up the literal shape (``VALUES (@b)`` of a bit, which no T-SQL literal has, was R25).
     The conversion point and the conversion owner read the shape of the written value (``tsql_edges.write_shape``: a
@@ -94,7 +92,7 @@ def write_shape(env):
     for text, needles in WRITE_SHAPE_FORMS:
         for target in env.targets:
             result = env.translate(text, target, mode="write")
-            flat = _flat(result.sql) if result.ok else ""
+            flat = sql_of(result) if result.ok else ""
             env.check("%s: %s writes the value with no CAST (%s)" % (target, text, needles[target]),
                       result.ok and needles[target] in flat and "CAST(" not in flat.split("VALUES")[-1][:40],
                       result.refusal or flat[:300])
@@ -111,13 +109,13 @@ TICK_FORMS = (
 
 
 def pg_tick(env):
-    """The cells outside the required set (measured on SQL Server 2022 and the engines in
-    cases/os3.txt): the PostgreSQL literal of a datetime2(7) text keeps 6 digits, so a 7th digit near a 1/300 s tick
-    midpoint moved the datetime to the other tick (CAST(CAST('..10.9983334' AS datetime2(7)) AS datetime) is
-    13:45:11 on SQL Server, 13:45:10.997 on PostgreSQL). D14 writes the literal of the tick of the full value."""
+    """The cells outside the required set (measured on SQL Server 2022 and the engines): the PostgreSQL literal of a
+    datetime2(7) text keeps 6 digits, so a 7th digit near a 1/300 s tick midpoint moved the datetime to the other tick
+    (CAST(CAST('..10.9983334' AS datetime2(7)) AS datetime) is 13:45:11 on SQL Server, 13:45:10.997 on PostgreSQL).
+    D14 writes the literal of the tick of the full value."""
     for text, needle in TICK_FORMS:
         result = env.translate(text, "postgres")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("postgres: %s reads %s" % (text, needle), result.ok and needle in flat
                   and "10.998333'" not in flat and "10.001667'" not in flat, result.refusal or flat[:300])
 
@@ -132,7 +130,7 @@ MONEY_SPACE_CASES = (
 
 
 def money_space(env):
-    """The required cells (G6-4 added the money and smallmoney sources to decimal(38,24), (38,38),
+    """The required cells (with the money and smallmoney sources to decimal(38,24), (38,38),
     (28,28) and (38,33)): SQL Server 2022 raises Msg 234 (money) or 292 (smallmoney), "There is insufficient result
     space to convert a money value to numeric", where the integer digits of the value and the scale of the decimal
     need more than 38 digits, and Msg 237 for a money value past the int range into tinyint or smallint; the facts

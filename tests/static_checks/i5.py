@@ -1,15 +1,14 @@
-"""Static checks of group i5 (no engine, no database).
+"""Static checks of a bit value in its integer form: comparisons, writes, set operations and VALUES on both targets,
+the float guard of a bit write, and the int count of DATEADD. No engine, no database.
 """
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
+from .helpers import sql_of
 
 
 def _forms(env, cases, target, mode="read"):
     for text, needle in cases:
         result = env.translate(text, target, mode=mode)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("%s: %s has %s" % (target, text[:90], needle[:60]), result.ok and needle in sql,
                   result.refusal or sql)
 
@@ -42,7 +41,7 @@ COMPARE_KEPT = (
 
 
 def compare_forms(env):
-    """Rows bitform-10, -11, -12, -13, -16 and -17 on PostgreSQL (SQL Server converts the bit to the number type of
+    """A bit compared with a number on PostgreSQL (SQL Server converts the bit to the number type of
     the other value, measured: ``NULLIF(0, is_active)`` is NULL for a 0 row, ``is_active > ALL (SELECT 0)`` and
     ``= ANY (SELECT 1)`` select the rows of 1, ``is_active BETWEEN @b AND 1`` the rows of 1, ``is_active IS DISTINCT
     FROM 1`` the rows of 0): the boolean bit of NULLIF and a simple CASE whose number comes first, of ANY, ALL and IN
@@ -64,7 +63,7 @@ NULL_SAFE_CASES = (
 
 
 def oracle_null_safe(env):
-    """Row bitform-17 on Oracle: Oracle 18c and 19c have no IS [NOT] DISTINCT FROM (ORA-00908). Every operand type
+    """Oracle 18c and 19c have no IS [NOT] DISTINCT FROM (ORA-00908). Every operand type
     gets ``DECODE(a, b, 1, 0) = 1`` / ``= 0`` (DECODE treats two NULLs as equal), not only text (T02 folds the text
     first). Measured on SQL Server 2022: ``is_active IS DISTINCT FROM 1`` selects the rows of 0, ``e_flt IS NOT
     DISTINCT FROM e_int`` compares as float."""
@@ -72,12 +71,12 @@ def oracle_null_safe(env):
     for text, _ in NULL_SAFE_CASES:
         result = env.translate(text, "oracle")
         env.check("oracle: %s has no IS DISTINCT FROM" % text[:90], result.ok and "DISTINCT FROM" not in
-                  _flat(result.sql), result.refusal or result.sql)
+                  sql_of(result), result.refusal or result.sql)
     result = env.translate(NULL_SAFE_CASES[0][0].replace("SELECT customer_id FROM customers WHERE",
                                                          "UPDATE customers SET is_active = 0 WHERE"), "oracle",
                            mode="write")
     env.check("oracle: UPDATE .. WHERE is_active IS DISTINCT FROM 1 has DECODE", result.ok and
-              "DECODE(IS_ACTIVE, 1, 1, 0) = 0" in _flat(result.sql), result.refusal or result.sql)
+              "DECODE(IS_ACTIVE, 1, 1, 0) = 0" in sql_of(result), result.refusal or result.sql)
 WRITE_CASES = (
     ("UPDATE customers SET is_active = ~is_active",
      "SET is_active = CAST(( 1 - CAST(CAST(is_active AS INT) AS INT) ) AS BOOLEAN)"),
@@ -94,7 +93,7 @@ WRITE_CASES = (
 
 
 def bit_writes(env):
-    """Rows bitform-18 and missed-03 on PostgreSQL: a bit value in its integer form there (``~b`` is ``1 - b``, ``b &
+    """On PostgreSQL a bit value in its integer form there (``~b`` is ``1 - b``, ``b &
     c``, ``b | @v``, a bit variable, also NULL) written to a bit column (a boolean) takes ``CAST(v AS BOOLEAN)``
     (SQL Server stores the bit: ``SET is_active = ~is_active`` flips each row, measured); a boolean value and
     Oracle (NUMBER(1)) keep their form."""
@@ -119,7 +118,7 @@ SET_CASES = (
 
 
 def set_operation_bits(env):
-    """Rows bitform-06 and bitform-07 on PostgreSQL: the body of a recursive CTE and the VALUES rows of an UNPIVOT
+    """On PostgreSQL the body of a recursive CTE and the VALUES rows of an UNPIVOT
     hold values of one type in SQL Server (both forms are bit there; measured rows (1, 1), (1, 2), (0, 3) and
     ('is_active', 1), ('f', 1)), but a bit variable value is an integer and a bit column a boolean on PostgreSQL:
     when both forms meet, the integer ones take TRUE / FALSE or ``CAST(v AS BOOLEAN)``; a column of integer forms
@@ -139,13 +138,13 @@ FLOAT_BIT_WRITES = (
 
 
 def float_guard_bit_write(env):
-    """Rows FN-08 and verifier SIB-07 on Oracle: the float exit guard of X05 (``CASE WHEN v IS NAN OR v IS INFINITE
+    """On Oracle the float exit guard of X05 (``CASE WHEN v IS NAN OR v IS INFINITE
     THEN <error> ELSE v END``) takes the place of a float value written to a bit column; it keeps the pending mark
     of the written value (``wrap_in_place``, as the node walk does), so X15 decides the guard (a float n <> 0 is 1,
     measured: -1.5E0, -0.5E0, SQRT(4E0) and e_flt * 2E0 store 1). The guard stays."""
     for text in FLOAT_BIT_WRITES:
         result = env.translate(text, "oracle", mode="write")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("oracle: %s translates with the float guard and the bit value" % text[:90],
                   result.ok and "IS NAN" in sql and ("<> 0 THEN 1 ELSE 0" in sql or "ELSE 1 END" in sql),
                   result.refusal or sql)
@@ -157,7 +156,7 @@ VALUES_MIX = (
 
 
 def values_bit_mix(env):
-    """Row missed-03 on Oracle: ``VALUES (@b), (~@b)`` holds two bit values (SQL Server stores 1 and 0, measured); a
+    """On Oracle ``VALUES (@b), (~@b)`` holds two bit values (SQL Server stores 1 and 0, measured); a
     bit variable value is a number literal of the type bit, and a number literal of a bit column is a bit value
     (X15 decides it: ``VALUES (~@b), (1)`` stores 0 and 1, measured), so M02 sees one class. A text in a bit
     column is still refused (Msg 245)."""
@@ -180,7 +179,7 @@ DATEADD_CASES = (
 
 
 def dateadd_count(env):
-    """Verifier row SIB-03: SQL Server converts the count of DATEADD (and the month count of EOMONTH) to int as CAST
+    """SQL Server converts the count of DATEADD (and the month count of EOMONTH) to int as CAST
     does (measured: DATEADD(nanosecond, 250E0, ..) adds 3 ticks, 1500.7 adds 15, a money 1.5 day count adds 2 days,
     2147483648E0 raises Msg 232, EOMONTH(d, CAST(1 AS bit)) is the end of the next month), so the count gets the
     CAST of the edge pass (``int_parameter_casts``): the nanosecond step of PostgreSQL divides an integer (round of
@@ -189,7 +188,7 @@ def dateadd_count(env):
     for text, ora, pg in DATEADD_CASES:
         for target, needle in (("oracle", ora), ("postgres", pg)):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s has %s" % (target, text[:80], needle[:60]), result.ok and needle in sql,
                       result.refusal or sql)
     for target in ("oracle", "postgres"):
@@ -207,14 +206,14 @@ BIGINT_COUNTS = (
 
 
 def bigint_count(env):
-    """Sibling of verifier row SIB-03: a bigint count of DATEADD or EOMONTH converts to int too (measured on SQL
+    """A bigint count of DATEADD or EOMONTH converts to int too (measured on SQL
     Server 2022: DATEADD(second, CAST(2147483648 AS bigint), ..) and EOMONTH(d, CAST(3000000000 AS bigint)) raise
     Msg 8115, EOMONTH(d, CAST(2 AS bigint)) is 2024-03-31; PostgreSQL added 2147483648 seconds, Oracle ADD_MONTHS
     went to year -1731), so it gets the range-checked CAST to int."""
     for text, ora, pg in BIGINT_COUNTS:
         for target, needle in (("oracle", ora), ("postgres", pg)):
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s has %s" % (target, text[:80], needle[:60]), result.ok and needle in sql,
                       result.refusal or sql)
 

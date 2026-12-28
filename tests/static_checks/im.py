@@ -1,11 +1,9 @@
-"""Static checks of group im, each by its translation needle or refusal. No engine: the engine proof is the corpus
-cases.
+"""Static checks of the variance functions, of float window frames and of the range of DATEADD, each by its
+translation needle or refusal. No engine: the engine proof is the corpus cases.
 """
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
+from . import source_index
+from .helpers import sql_of, tool
 
 STDEV_DISTINCT_FORMS = (
     "SELECT STDEV(DISTINCT unit_price) AS v FROM products",
@@ -30,12 +28,12 @@ def stdev_distinct(env):
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s is R25 (DISTINCT)" % (target, text), not result.ok and result.refusal.id == "R25"
-                      and "with DISTINCT" in result.refusal.message, result.refusal or _flat(result.sql)[:300])
+                      and "with DISTINCT" in result.refusal.message, result.refusal or sql_of(result)[:300])
     for text in PIVOT_DISTINCT_FORMS:
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s is R25 (Msg 156)" % (target, text), not result.ok and result.refusal.id == "R25"
-                      and "Msg 156" in result.refusal.message, result.refusal or _flat(result.sql)[:300])
+                      and "Msg 156" in result.refusal.message, result.refusal or sql_of(result)[:300])
 
 
 VARIANCE_OVERFLOW_FORMS = (
@@ -46,8 +44,8 @@ VARIANCE_OVERFLOW_FORMS = (
      "OR SUM(TO_BINARY_DOUBLE(x) * TO_BINARY_DOUBLE(x)) OVER (PARTITION BY k) IS INFINITE OR ( "
      "SUM(TO_BINARY_DOUBLE(x)) OVER (PARTITION BY k) * SUM(TO_BINARY_DOUBLE(x)) OVER (PARTITION BY k) ) IS INFINITE"),
     ("SELECT * FROM (SELECT parent_id, rating FROM products) AS s PIVOT (VARP(rating) FOR parent_id IN ([1], [2])) "
-     "AS p", "OR SUM( TO_BINARY_DOUBLE(CASE WHEN parent_id = 1 THEN rating END) * TO_BINARY_DOUBLE(CASE WHEN "
-     "parent_id = 1 THEN rating END) ) IS INFINITE"),
+     "AS p", "OR SUM( TO_BINARY_DOUBLE(CASE WHEN PARENT_ID = 1 THEN RATING END) * TO_BINARY_DOUBLE(CASE WHEN "
+     "PARENT_ID = 1 THEN RATING END) ) IS INFINITE"),
     ("SELECT STDEV(e_real) AS v FROM w_edge",
      "OR SUM(TO_BINARY_DOUBLE(E_REAL) * TO_BINARY_DOUBLE(E_REAL)) IS INFINITE"),
 )
@@ -62,11 +60,11 @@ def variance_overflow(env):
     has no exit (its squares stay in the float range)."""
     for text, needle in VARIANCE_OVERFLOW_FORMS:
         result = env.translate(text, "oracle")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("oracle: %s tests the sums of the variance" % text, result.ok and needle in flat,
                   result.refusal or flat[:400])
     result = env.translate("SELECT STDEV(product_id) AS v FROM products", "oracle")
-    flat = _flat(result.sql) if result.ok else ""
+    flat = sql_of(result) if result.ok else ""
     env.check("oracle: STDEV of an int has no sum test (its squares stay in the float range)", result.ok
               and "STDDEV_SAMP(TO_BINARY_DOUBLE(PRODUCT_ID))" in flat and "IS INFINITE" not in flat,
               result.refusal or flat[:400])
@@ -88,11 +86,11 @@ def variance_window(env):
     aggregate."""
     for text, needle in VARIANCE_WINDOW_FORMS:
         result = env.translate(text, "postgres")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("postgres: %s is the formula in its OVER clause" % text, result.ok and needle in flat
                   and "STDDEV_SAMP" not in flat and "VAR_POP" not in flat, result.refusal or flat[:400])
     result = env.translate(VARIANCE_WINDOW_FORMS[0][0], "oracle")
-    flat = _flat(result.sql) if result.ok else ""
+    flat = sql_of(result) if result.ok else ""
     env.check("oracle: STDEV(rating) OVER (..) keeps STDDEV_SAMP",
               result.ok and "ELSE STDDEV_SAMP(RATING) OVER" in flat, result.refusal or flat[:400])
 
@@ -102,23 +100,22 @@ def bare_names(env):
     was in effect for every caller. ``_paren_inner`` (Paren only) serves the condition slots (``_condition_values``:
     "above their parentheses"); ``_bare`` (Paren and Neg) serves the kind, type and literal lookups, where -x has the
     kind and the type of x."""
-    import inspect
     from sqlglot import exp
-    from tsql_translator import tsql_expr
-    source = inspect.getsource(tsql_expr)
-    env.check("tsql_expr defines _bare one time", source.count("\ndef _bare(") == 1, source.count("\ndef _bare("))
-    inner = getattr(tsql_expr, "_paren_inner", None)
+    from tsql_translator import tsql_base
+    from tsql_translator import tsql_nodes
+    count = source_index.definition_count("_bare")
+    env.check("tsql_nodes defines _bare one time", count == 1, count)
+    inner = tsql_base.unparen
     value = exp.Paren(this=exp.Neg(this=exp.column("x")))
-    env.check("_paren_inner removes the parentheses only", inner is not None and isinstance(inner(value), exp.Neg),
-              inner)
-    env.check("_bare removes the parentheses and the sign", isinstance(tsql_expr._bare(value), exp.Column),
-              tsql_expr._bare(value))
+    env.check("_paren_inner removes the parentheses only", isinstance(inner(value), exp.Neg), inner)
+    env.check("_bare removes the parentheses and the sign", isinstance(tsql_nodes._bare(value), exp.Column),
+              tsql_nodes._bare(value))
     for text, needle in (("SELECT STDEV(-(unit_price)) AS v FROM products",
                           "STDDEV_SAMP(TO_BINARY_DOUBLE(-( UNIT_PRICE )))"),
                          ("SELECT STDEV((unit_price)) AS v FROM products",
                           "STDDEV_SAMP(TO_BINARY_DOUBLE(( UNIT_PRICE )))")):
         result = env.translate(text, "oracle")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("oracle: %s reads the float of a signed or parenthesized decimal" % text,
                   result.ok and needle in flat, result.refusal or flat[:300])
 
@@ -146,12 +143,7 @@ def judge_w01(env):
     """The write-matrix judge honours the empty_vs_null mark of the corpus judge (Oracle
     stores '' as NULL) only when the translation shows W01 and only for '' on SQL Server against NULL on Oracle;
     any other difference stays SILENT."""
-    import importlib
-    import sys
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    matrix = importlib.import_module("tsql_write_matrix")
+    matrix = tool("tsql_write_matrix")
     wrong = []
     for name, ref_rows, got_rows, target, warnings, want in W01_CASES:
         status, _ = matrix.judge({"ok": True, "rows": ref_rows}, {"ok": True, "rows": got_rows}, None, _Compare,
@@ -177,7 +169,7 @@ def dateadd_range(env):
     Oracle, as datetime and smalldatetime had."""
     for text in DATEADD_RANGE_FORMS:
         result = env.translate(text, "oracle")
-        flat = _flat(result.sql) if result.ok else ""
+        flat = sql_of(result) if result.ok else ""
         env.check("oracle: %s has the year range guard" % text, result.ok and "GREATEST(ABS(EXTRACT(YEAR FROM" in flat
                   and "- 5000) - 4999, 0) * 10000000000 AS NUMBER(10)), 'SECOND')" in flat, result.refusal or flat[:300])
 
@@ -232,7 +224,7 @@ def float_frames(env):
             else:
                 ok = result.ok
             env.check("%s: %s is %s" % (target, text, "R25 (the order of the frame)" if want == "R25" else
-                                         "translated"), ok, result.refusal or _flat(result.sql)[:300])
+                                         "translated"), ok, result.refusal or sql_of(result)[:300])
 
 
 def planned_writes(env):
@@ -241,13 +233,8 @@ def planned_writes(env):
     of the required cells; a native or later assign entry of such a pair is refused, and an entry per shape keeps its
     recipe where the write keys of the shape are complete (a failing write cell refuses its shape only); a pair
     outside the rule keeps its native entry."""
-    import importlib
-    import sys
     from tsql_translator import tsql_convert as tc
-    path = str(env.tool_dir / "tools")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    reads = importlib.import_module("tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     from .gq import _measured, _table
     writes = reads.required_write_cells()
     planned = {(s, t) for t, sources in reads.required_pairs() for s in sources if reads.required_pair(s, t, tc)}

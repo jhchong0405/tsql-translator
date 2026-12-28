@@ -1,57 +1,50 @@
-"""Static checks of group j1 (no engine, no database).
+"""Static checks of unknown columns, argument counts and constant keys, and of the caps of decimal and datetimeoffset
+values (no engine, no database).
 
-* ``unknown_column_class``: G10-2: SQL Server Msg 207 (an unknown column: a bare LOCALTIMESTAMP, SYSDATE,
-  CURRENT_SCHEMA ..) is in the class unknown_column with the Oracle ORA-00904 and the PostgreSQL UndefinedColumn
-  that the targets raise for the same name; the corpus judge and the matrix judge pass such a cell, and an error of
-  another class or a value of the target stays ERR_CLASS or SILENT.
-* ``arity_measured``: G10-1: ``tsql_dialects.SQLSERVER_ARITY`` equals the measured argument counts of
+* ``unknown_column_class``: SQL Server Msg 207 (an unknown column: a bare LOCALTIMESTAMP, SYSDATE, CURRENT_SCHEMA ..)
+  is in the class unknown_column with the Oracle ORA-00904 and the PostgreSQL UndefinedColumn that the targets raise
+  for the same name; the corpus judge and the matrix judge pass such a cell, and an error of another class or a value
+  of the target stays ERR_CLASS or SILENT.
+* ``arity_measured``: ``tsql_dialects.SQLSERVER_ARITY`` equals the measured argument counts of
   tools/tsql_sqlserver_arity.json (``tools/tsql_sqlserver_names.py --arity-constants``), and the measurement holds
   every built-in of ``SQLSERVER_FUNCTIONS`` but the special forms (CAST .. AS, PARSE, IDENTITY, JSON_OBJECT).
-* ``arity_refused``: G10-1: a written call with an argument count that SQL Server rejects is refused on both targets
+* ``arity_refused``: a written call with an argument count that SQL Server rejects is refused on both targets
   (measured: SUBSTRING('abcdef', 2), ROUND(1.5), CONCAT('a'), LEN('a', 'b'), DATEADD(day, 1), REPLACE('a', 'b'),
   CHARINDEX('a', 'b', 1, 1) Msg 174 or 189; COALESCE(1), IIF(1 > 0, 1) Msg 102, ISNULL(1, 2, 3) Msg 174; ROW_NUMBER(1)
   Msg 4114; the ANSI SUBSTRING(x FROM 2 FOR 3) Msg 156), and every optional-argument form that SQL Server takes keeps
   its translation (ROUND(x, d[, f]), LOG(x[, b]), CHARINDEX(a, b[, s]), STR(x[, l[, d]]), LAG(x[, n[, d]]), TRIM('a'
   FROM x), CONVERT(t, x[, s]), COUNT(*), CONCAT of 3).
-* ``odbc_refused``: G10-3: an ODBC escape ``{fn ..}`` is refused (R25) on both targets, except the names whose
-  engine cases PASS on both targets: {fn CONCAT(x, 'b')} (SILENT: the ODBC CONCAT of a
-  NULL is NULL), {fn COS(..)}, {fn CHAR(e_ti)}, LTRIM, SUBSTRING and the clock names stay refused.
-* ``constant_function_keys``: G9-1: a constant call of a function that SQL Server folds in the ORDER BY of a query
-  (Msg 408) or of a window (Msg 5308 or 5309) is refused on both targets (measured: SQRT(4), LOG(10), POWER(2, 3),
-  LEN('a'), ROUND(1.5, 0), SIGN(-1), LTRIM(' a'), LEFT('abc', 2), DATEADD(day, 1, '2024-01-01'), CONVERT(int,
-  '1'), NULLIF(1, 2), GREATEST(1, 2), DATALENGTH('ab') and @@DATEFIRST, which V02 writes as a literal); a key that SQL
-  Server accepts keeps its translation (UPPER('a'), LOWER('A'), FORMAT(1.5, 'N2'), CHOOSE(2, 'a', 'b'), ISNULL(NULL,
-  1), GETDATE(), LEN(@@VERSION), LEN(name)).
-* ``decimal_cap``: G9-2: SQL Server computes each decimal + - * / step in its result type, capped at precision 38,
-  and raises Msg 8115 where the value passes it (measured: decimal(38,37) 9.5 + 0.5, 9.5 + 1 and 9.5 - (-0.5),
+* ``odbc_refused``: an ODBC escape ``{fn ..}`` is refused (R25) on both targets, except the names whose engine cases
+  PASS on both targets: {fn CONCAT(x, 'b')} (SILENT: the ODBC CONCAT of a NULL is NULL), {fn COS(..)}, {fn
+  CHAR(e_ti)}, LTRIM, SUBSTRING and the clock names stay refused.
+* ``constant_function_keys``: a constant call of a function that SQL Server folds in the ORDER BY of a query (Msg 408)
+  or of a window (Msg 5308 or 5309) is refused on both targets (measured: SQRT(4), LOG(10), POWER(2, 3), LEN('a'),
+  ROUND(1.5, 0), SIGN(-1), LTRIM(' a'), LEFT('abc', 2), DATEADD(day, 1, '2024-01-01'), CONVERT(int, '1'), NULLIF(1,
+  2), GREATEST(1, 2), DATALENGTH('ab') and @@DATEFIRST, which V02 writes as a literal); a key that SQL Server accepts
+  keeps its translation (UPPER('a'), LOWER('A'), FORMAT(1.5, 'N2'), CHOOSE(2, 'a', 'b'), ISNULL(NULL, 1), GETDATE(),
+  LEN(@@VERSION), LEN(name)).
+* ``decimal_cap``: SQL Server computes each decimal + - * / step in its result type, capped at precision 38, and
+  raises Msg 8115 where the value passes it (measured: decimal(38,37) 9.5 + 0.5, 9.5 + 1 and 9.5 - (-0.5),
   decimal(20,0) 99999999999999999999 squared, decimal(38,0) 1E32 / 1; 4.5 + 0.5 is 5.0 of decimal(38,37)). The top of
   each maximal chain of capped decimal steps gets one CAST to that type on both targets (the target raises its
   overflow error), inside it the ROUND, TRUNC or DIV of the scale rules; a chain below 38 digits keeps its form.
-* ``pg_dto_tick``: X2-1: a PostgreSQL datetimeoffset(7) literal with a 7th fraction digit converted to datetime takes
-  the 1/300 s tick of its full local value, as the datetime2 rule does (measured on SQL Server 2022: .9983334
-  +05:30 and -08:00 give 13:45:11, .9983333 gives 13:45:10.997, .0016667 gives .003, .0016666 gives .000,
-  23:59:59.9983334 +14:00 gives the next day); a literal of 6 digits and the Oracle form keep their recipe.
-* ``dto_utc_range``: a sibling of X2-1: a datetimeoffset text whose UTC time is outside 0001-01-01 to 9999-12-31
-  raises Msg 8114 on SQL Server ('9999-12-31 16:00:00 -08:00', '0001-01-01 04:59:59.9999999 +05:00'; TRY_CAST
-  gives NULL) and is refused (R50 with that message) on both targets; the values at the edges keep their translation.
-* ``day_constant_message``: X2-6: the ten required cells whose refusal had no SQL Server message (a
-  decimal(38,38) day number to smalldatetime on Oracle, below the range: SQL Server Msg 8115) are refused with the
-  SQL Server message of their constant (R50 "Arithmetic overflow error converting expression to data type
-  smalldatetime."), also through a derived table and in a write, with the seed table of the measurement; a value of
-  the range keeps the R25 of the Oracle product.
+* ``pg_dto_tick``: a PostgreSQL datetimeoffset(7) literal with a 7th fraction digit converted to datetime takes the
+  1/300 s tick of its full local value, as the datetime2 rule does (measured on SQL Server 2022: .9983334 +05:30 and
+  -08:00 give 13:45:11, .9983333 gives 13:45:10.997, .0016667 gives .003, .0016666 gives .000, 23:59:59.9983334 +14:00
+  gives the next day); a literal of 6 digits and the Oracle form keep their recipe.
+* ``dto_utc_range``: a datetimeoffset text whose UTC time is outside 0001-01-01 to 9999-12-31 raises Msg 8114 on SQL
+  Server ('9999-12-31 16:00:00 -08:00', '0001-01-01 04:59:59.9999999 +05:00'; TRY_CAST gives NULL) and is refused (R50
+  with that message) on both targets; the values at the edges keep their translation.
+* ``day_constant_message``: the ten required cells whose refusal had no SQL Server message (a decimal(38,38) day
+  number to smalldatetime on Oracle, below the range: SQL Server Msg 8115) are refused with the SQL Server message of
+  their constant (R50 "Arithmetic overflow error converting expression to data type smalldatetime."), also through a
+  derived table and in a write, with the seed table of the measurement; a value of the range keeps the R25 of the
+  Oracle product.
 """
 
-import importlib
 import json
-import sys
 
-
-def _module(env, folder, name):
-    path = str(env.tool_dir / folder)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    return importlib.import_module(name)
-
+from .helpers import tool
 
 MSG_207 = "Msg 207: Invalid column name 'LOCALTIMESTAMP'."
 UNKNOWN_COLUMN_ERRORS = (
@@ -69,12 +62,12 @@ UNKNOWN_COLUMN_OTHER = (
 
 
 def unknown_column_class(env):
-    engines = _module(env, "tests/engines", "check_tsql_engines")
-    matrix = _module(env, "tools", "tsql_write_matrix")
+    engines = tool("check_tsql_engines")
+    matrix = tool("tsql_write_matrix")
     ms = engines.error_classes("mssql", MSG_207)
-    env.check("G10-2: Msg 207 is in the class unknown_column", "unknown_column" in ms, sorted(ms))
+    env.check("Msg 207 is in the class unknown_column", "unknown_column" in ms, sorted(ms))
     targets = [(t, sorted(engines.error_classes(t, e))) for t, e in UNKNOWN_COLUMN_ERRORS]
-    env.check("G10-2: ORA-00904 and the PostgreSQL UndefinedColumn are in the class unknown_column",
+    env.check("ORA-00904 and the PostgreSQL UndefinedColumn are in the class unknown_column",
               all("unknown_column" in c for _, c in targets), targets)
     got = []
     for target, error in UNKNOWN_COLUMN_ERRORS:
@@ -82,32 +75,32 @@ def unknown_column_class(env):
             status, _ = matrix.judge({"ok": False, "error": ref}, {"ok": False, "error": mine}, None, None, engines,
                                      False, target)
             got.append((target, error[:40], ref[:8], status))
-    env.check("G10-2: the matrix judge passes Msg 207 against ORA-00904 and UndefinedColumn in the same stage",
+    env.check("the matrix judge passes Msg 207 against ORA-00904 and UndefinedColumn in the same stage",
               all(s == "PASS" for *_, s in got), [g for g in got if g[-1] != "PASS"])
     other = []
     for target, error in UNKNOWN_COLUMN_OTHER:
         status, _ = matrix.judge({"ok": False, "error": MSG_207}, {"ok": False, "error": error}, None, None, engines,
                                  False, target)
         other.append((target, error[:40], status))
-    env.check("G10-2: Msg 207 against an error of another class (or a syntax error) stays ERR_CLASS",
+    env.check("Msg 207 against an error of another class (or a syntax error) stays ERR_CLASS",
               all(s == "ERR_CLASS" for *_, s in other), [o for o in other if o[-1] != "ERR_CLASS"])
     value = matrix.judge({"ok": False, "error": MSG_207}, {"ok": True, "rows": [["1"]]}, None, None, engines, False,
                          "oracle")[0]
-    env.check("G10-2: Msg 207 against a value of the target stays SILENT", value == "SILENT", value)
+    env.check("Msg 207 against a value of the target stays SILENT", value == "SILENT", value)
 
 
 def arity_measured(env):
     from tsql_translator import tsql_dialects
-    names = _module(env, "tools", "tsql_sqlserver_names")
+    names = tool("tsql_sqlserver_names")
     doc = json.loads((env.tool_dir / "tools" / "tsql_sqlserver_arity.json").read_text(encoding="utf-8"))
-    env.check("G10-1: the arity measurement is of SQL Server 2022 (16.x)",
+    env.check("the arity measurement is of SQL Server 2022 (16.x)",
               doc["meta"].get("server", "").startswith("SQL Server 16."), doc["meta"].get("server"))
     measured = names.arity_constants(doc)
     now = dict(tsql_dialects.SQLSERVER_ARITY)
-    env.check("G10-1: tsql_dialects.SQLSERVER_ARITY equals the measurement (tools/tsql_sqlserver_arity.json)",
+    env.check("tsql_dialects.SQLSERVER_ARITY equals the measurement (tools/tsql_sqlserver_arity.json)",
               now == measured, sorted(set(now.items()) ^ set(measured.items()))[:20])
     missing = sorted(set(tsql_dialects.SQLSERVER_FUNCTIONS) - set(names.ARITY_SPECIAL) - set(doc["functions"]))
-    env.check("G10-1: the arity measurement holds every built-in of SQLSERVER_FUNCTIONS (else measure again: "
+    env.check("the arity measurement holds every built-in of SQLSERVER_FUNCTIONS (else measure again: "
               "tools/tsql_sqlserver_names.py --measure-arity)", not missing, missing)
 
 
@@ -146,7 +139,7 @@ def arity_refused(env):
                 n in result.refusal.message for n in ARITY_NEEDLES)
             if not ok:
                 got.append((target, text[:60], result.refusal.message[:120] if not result.ok else result.sql[:80]))
-    env.check("G10-1: a call with an argument count that SQL Server rejects is refused on both targets with the "
+    env.check("a call with an argument count that SQL Server rejects is refused on both targets with the "
               "measured error (%d forms)" % len(ARITY_REFUSED), not got, got)
     kept = []
     for text in ARITY_KEPT:
@@ -154,7 +147,7 @@ def arity_refused(env):
             result = env.translate(text, target)
             if not result.ok and any(n in result.refusal.message for n in ARITY_NEEDLES):
                 kept.append((target, text[:60], result.refusal.message[:120]))
-    env.check("G10-1: every argument count that SQL Server takes keeps its translation (%d forms)" % len(ARITY_KEPT),
+    env.check("every argument count that SQL Server takes keeps its translation (%d forms)" % len(ARITY_KEPT),
               not kept, kept)
 
 
@@ -175,14 +168,14 @@ def odbc_refused(env):
             result = env.translate(text, target)
             if result.ok or result.refusal.id != "R25" or "ODBC escape" not in result.refusal.message:
                 got.append((target, text[:50], result.refusal.message[:100] if not result.ok else result.sql[:80]))
-    env.check("G10-3: an ODBC escape {fn ..} without an engine test is refused on both targets (R25)", not got, got)
+    env.check("an ODBC escape {fn ..} without an engine test is refused on both targets (R25)", not got, got)
     kept = []
     for text, needle in ODBC_KEPT:
         for target in env.targets:
             result = env.translate(text, target)
             if not result.ok or needle not in result.sql:
                 kept.append((target, text[:50], result.refusal.message[:100] if not result.ok else result.sql[:80]))
-    env.check("G10-3: the ODBC escapes that the engine cases show equal keep their translation (UCASE, LCASE, LENGTH, "
+    env.check("the ODBC escapes that the engine cases show equal keep their translation (UCASE, LCASE, LENGTH, "
               "MOD, ROUND)", not kept, kept)
 
 
@@ -203,7 +196,7 @@ def constant_function_keys(env):
                 result = env.translate(text % key, target)
                 if result.ok or result.refusal.id != "R25" or number not in result.refusal.message:
                     got.append((target, kind, key, result.refusal.message[:100] if not result.ok else result.sql[:80]))
-    env.check("G9-1: a constant key of a function that SQL Server folds is refused in a query ORDER BY (Msg 408) and "
+    env.check("a constant key of a function that SQL Server folds is refused in a query ORDER BY (Msg 408) and "
               "in a window (Msg 5308 or 5309) on both targets", not got, got)
     for key in CONSTANT_ACCEPTED:
         for kind, text, _ in CONSTANT_FORMS:
@@ -211,7 +204,7 @@ def constant_function_keys(env):
                 result = env.translate(text % key, target)
                 if not result.ok and "constant" in result.refusal.message and "ORDER BY" in result.refusal.message:
                     kept.append((target, kind, key, result.refusal.message[:100]))
-    env.check("G9-1: a key that SQL Server accepts (UPPER, FORMAT, CHOOSE, ISNULL, GETDATE, @@VERSION, a column) "
+    env.check("a key that SQL Server accepts (UPPER, FORMAT, CHOOSE, ISNULL, GETDATE, @@VERSION, a column) "
               "gets no constant-key refusal", not kept, kept)
 
 
@@ -241,7 +234,7 @@ def decimal_cap(env):
             top = ("AS NUMBER(%s))" if target == "oracle" else "AS DECIMAL(%s))") % ps
             if not result.ok or sql.count(top) < count or not sql.split(" AS ")[0].startswith("SELECT CAST("):
                 got.append((target, text[:70], sql[:160] if result.ok else result.refusal.message[:100]))
-    env.check("G9-2: the top of a chain of decimal steps whose SQL Server type is capped at 38 digits gets one CAST to "
+    env.check("the top of a chain of decimal steps whose SQL Server type is capped at 38 digits gets one CAST to "
               "that type on both targets", not got, got)
     for text in DECIMAL_UNCAPPED:
         for target in env.targets:
@@ -249,7 +242,7 @@ def decimal_cap(env):
             sql = " ".join(result.sql.split()) if result.ok else ""
             if not result.ok or "38," in sql:
                 kept.append((target, text[:60], sql[:120] if result.ok else result.refusal.message[:100]))
-    env.check("G9-2: a decimal step below 38 digits keeps its form (no CAST)", not kept, kept)
+    env.check("a decimal step below 38 digits keeps its form (no CAST)", not kept, kept)
 
 
 DTO_TICKS = (
@@ -314,7 +307,7 @@ def day_constant_message(env):
     from tsql_translator import tsql
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_schema
-    matrix = _module(env, "tools", "tsql_read_cast_matrix")
+    matrix = tool("tsql_read_cast_matrix")
     contexts = {mode: matrix.static_contexts(tsql, tsql_schema, mode)["oracle"] for mode in ("read", "write")}
     before = tsql_convert.install({c.key: c for c in tsql_convert.seed_conversions()})
     try:

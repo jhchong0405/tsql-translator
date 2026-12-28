@@ -1,49 +1,51 @@
-"""Static checks of group GL of (levers): the run-time provenance of conversions and type
-marks (``tsql_owner``, ``fn``, ``cast_to``, ``final_cast_check``, the type marks of ``sql_type``), the call-site
-registry, the final-tree node-class whitelist, the internal-refusal forms, the common-idiom friction list and the
-byte-equal check. The controls go through the production code: a synthetic builder is compiled as a function of a
-translator module (its frames carry that module's file) and registered as a rule of the pipeline, so the check
-sees what the run time sees; the scan controls feed synthetic code to the real scanner (``owner_scan``).
+"""Static checks of the owners at run time: the provenance of conversions and type marks (``tsql_owner``, ``fn``,
+``cast_to``, ``final_cast_check``, the type marks of ``sql_type``), the call-site registry, the final-tree node-class
+whitelist, the internal-refusal forms, the common-idiom friction list and the byte-equal check. The controls go
+through the production code: a synthetic builder is compiled as a function of a translator module (its frames carry
+that module's file) and registered as a rule of the pipeline, so the check sees what the run time sees; the scan
+controls feed synthetic code to the real scanner (``owner_scan``).
 
 * ``owner_registry``: the call-site scan of every translator module (``owner_scan.scan_dir``) equals the reviewed
-  registry ``tsql_owner_sites.BUILDERS`` ({kind: {site: calls}}): a new builder site, a new call in a listed site
-  or a stale entry fails with the difference; the builder helpers exist; the scan is not empty.
+  registry ``tsql_owner_sites.BUILDERS`` ({kind: {site: calls}}): a new builder site, a new call in a listed site or a
+  stale entry fails with the difference; the builder helpers exist; the scan is not empty.
 * ``owner_wiring``: ``lower_cast`` opens the owner scope, ``fn`` and ``cast_to`` mark, ``sql_type`` asks
   ``type_owned``, ``final_cast_check`` runs the provenance and the whitelist, ``exp.Cast`` is watched and the type
   setter records; a CAST(decimal AS int) and a CAST(int AS varchar) are lowered inside the scope of their recipes
   (x05_cast_int, x09_cast_text).
-* ``scanner_controls``: each shape of L1.1 (L1a .. A type mark by hand, ``own(.., tsql=)``,
-  ``tsql_base.set_type``, ``fn('TO_*')``, a ``_template`` CAST, a new call in a listed function, a builder in
-  ``tsql_base``, a module-level lambda, ``exp.cast``, a delegation through ``typed_null``, ``_node`` and
-  ``typed_literal``, and the ``meta.update`` / ``setattr`` / conditional-class forms) added to a module text makes
-  the real scan differ from the registry at the expected kind and site.
-* ``runtime_controls``: the same shapes as a rule of P9 refuse the translation (R25 internal, "no owner made it");
-  a builder inside an owner scope and a builder at a reviewed site translate; the base form translates.
-* ``date_watch_control``: with the date class watched (``tsql_owner.watch(DateSql, KIND_DATE)``, the switch that
-  the merge turns on), the D-rule texts of the reviewed sites translate and a DateSql with a CAST text at a new site
-  is refused; without the watch the run time does not see that text (the registry does).
+* ``scanner_controls``: each shape of L1.1 (L1a .. A type mark by hand, ``own(.., tsql=)``, ``tsql_base.set_type``,
+  ``fn('TO_*')``, a ``_template`` CAST, a new call in a listed function, a builder in ``tsql_base``, a module-level
+  lambda, ``exp.cast``, a delegation through ``typed_null``, ``_node`` and ``typed_literal``, and the ``meta.update``
+  / ``setattr`` / conditional-class forms) added to a module text makes the real scan differ from the registry at the
+  expected kind and site.
+* ``runtime_controls``: the same shapes as a rule of P9 refuse the translation (R25 internal, "no owner made it"); a
+  builder inside an owner scope and a builder at a reviewed site translate; the base form translates.
+* ``date_watch_control``: with the date class watched (``tsql_owner.watch(DateSql, KIND_DATE)``, the switch that the
+  merge turns on), the D-rule texts of the reviewed sites translate and a DateSql with a CAST text at a new site is
+  refused; without the watch the run time does not see that text (the registry does).
 * ``type_mark_rule``: ``sql_type`` honours a ``tsql_type`` mark that a reviewed site wrote, ignores one that a new
   translator function wrote, and honours a mark that code outside the translator wrote.
 * ``final_whitelist``: ``FINAL_CLASSES``, ``FINAL_FUNCTIONS`` and ``RULE_FUNCTIONS`` equal a new derivation
   (``owner_scan.classes``); a user form that no rule knows is refused with its reason (not internal): CBRT, TO_CHAR
   and an unknown function name with the SQL Server error of a name that SQL Server does not have, a T-SQL function
-  that no rule knows (TYPEPROPERTY, IS_MEMBER) by the whitelist; a schema-qualified user
-  function is not; a class or a name taken out of the whitelist refuses.
-* ``internal_forms``: the R7 forms (TOP in a branch of a set operation of an INSERT source) translate with no
-  internal refusal on both targets.
-* ``ledger_controls``: the final obligation check refuses an edge with no decision and a parent obligation that
-  no rule discharged (through the pipeline), an ISNULL edge whose decision is
-  taken away is refused too (L1.3).
-* ``common_idioms``: about 100 common T-SQL idioms (``IDIOMS``) on both targets: no internal refusal, and the
-  refusals of each target within ``IDIOM_BUDGET`` (the friction count, printed with the refused idioms).
-* ``byte_equal_controls``: the comparison of ``byte_equal`` (equal, different, edged) and its ledger capture
-  through the pipeline
+  that no rule knows (TYPEPROPERTY, IS_MEMBER) by the whitelist; a schema-qualified user function is not; a class or a
+  name taken out of the whitelist refuses.
+* ``internal_forms``: the R7 forms (TOP in a branch of a set operation of an INSERT source) translate with no internal
+  refusal on both targets.
+* ``ledger_controls``: the final obligation check refuses an edge with no decision and a parent obligation that no
+  rule discharged (through the pipeline), an ISNULL edge whose decision is taken away is refused too (L1.3).
+* ``common_idioms``: about 100 common T-SQL idioms (``IDIOMS``) on both targets: no internal refusal, and the refusals
+  of each target within ``IDIOM_BUDGET`` (the friction count, printed with the refused idioms).
+* ``byte_equal_controls``: the comparison of ``byte_equal`` (equal, different, edged) and its ledger capture through
+  the pipeline
 """
 
 import ast
-import re
 
 from sqlglot import exp
+
+from . import source_index
+from .helpers import internal_refusal, refused
+from .source_index import calls_of
 
 IDIOM_BUDGET = {"oracle": 0, "postgres": 0}
 OWNER_NEEDLE = "no owner made it"
@@ -209,13 +211,13 @@ RUNTIME_SHAPES = (
     ("a type mark written by hand", "tsql_expr.py",
      "def x99_rule(node, rc):\n    new = exp.Paren(this=node.copy())\n    new.type = build_type('int')\n"
      "    new.meta['tsql_type'] = True\n    return new\n"),
-    ("L1b own(.., tsql=..)", "tsql_expr.py",
+    ("own(.., tsql=..)", "tsql_expr.py",
      "def x99_rule(node, rc):\n    return own(exp.Paren(this=node.copy()), 'X99', tsql='int')\n"),
-    ("L1c tsql_base.set_type", "tsql_expr.py",
+    ("tsql_base.set_type", "tsql_expr.py",
      "from tsql_translator import tsql_base\n\ndef x99_rule(node, rc):\n    return tsql_base.set_type(exp.Paren(this=node.copy()), "
      "'int')\n"),
-    ("L1d fn('TO_NUMBER')", "tsql_expr.py", "def x99_rule(node, rc):\n    return fn('TO_NUMBER', node.copy())\n"),
-    ("L1d fn('TO_CHAR') with a mask", "tsql_expr.py",
+    ("fn('TO_NUMBER')", "tsql_expr.py", "def x99_rule(node, rc):\n    return fn('TO_NUMBER', node.copy())\n"),
+    ("fn('TO_CHAR') with a mask", "tsql_expr.py",
      "def x99_rule(node, rc):\n    return fn('TO_CHAR', node.copy(), lit('FM9990.00'))\n"),
     ("a _template CAST", "tsql_query.py",
      "def x99_rule(node, rc):\n    return _template('CAST(p__x AS NUMERIC(10, 2))', rc, p__x=node.copy())\n"),
@@ -224,7 +226,7 @@ RUNTIME_SHAPES = (
     ("a module-level lambda", "tsql_expr.py",
      "x99_build = lambda node: exp.Cast(this=node, to=exp.DataType.build('INT'))\n\n"
      "def x99_rule(node, rc):\n    return x99_build(node.copy())\n"),
-    ("L1i exp.cast", "tsql_expr.py", "def x99_rule(node, rc):\n    return exp.cast(node.copy(), 'INT')\n"),
+    ("exp.cast", "tsql_expr.py", "def x99_rule(node, rc):\n    return exp.cast(node.copy(), 'INT')\n"),
     ("a delegation through typed_null", "tsql_expr.py",
      "def x99_rule(node, rc):\n    return typed_null(rc, 'decimal(7,2)')\n"),
     ("a delegation through _node", "tsql_dates.py",
@@ -239,17 +241,17 @@ RUNTIME_SHAPES = (
 SCAN_SHAPES = (
     ("a type mark written by hand", "tsql_expr.py", "def x99_new(n):\n    n.type = build_type('int')\n"
      "    n.meta['tsql_type'] = True\n", "type", "tsql_expr.py:x99_new"),
-    ("L1b own(.., tsql=..)", "tsql_expr.py", "def x99_new(n):\n    return own(n, 'X99', tsql='int')\n", "type",
+    ("own(.., tsql=..)", "tsql_expr.py", "def x99_new(n):\n    return own(n, 'X99', tsql='int')\n", "type",
      "tsql_expr.py:x99_new"),
-    ("L1c tsql_base.set_type", "tsql_query.py", "def x99_new(n):\n    return tsql_base.set_type(n, 'int')\n", "type",
+    ("tsql_base.set_type", "tsql_query.py", "def x99_new(n):\n    return tsql_base.set_type(n, 'int')\n", "type",
      "tsql_query.py:x99_new"),
-    ("L1d fn('TO_NUMBER')", "tsql_expr.py", "def x99_new(n):\n    return own(fn('TO_NUMBER', n))\n", "fn:TO_NUMBER",
+    ("fn('TO_NUMBER')", "tsql_expr.py", "def x99_new(n):\n    return own(fn('TO_NUMBER', n))\n", "fn:TO_NUMBER",
      "tsql_expr.py:x99_new"),
-    ("L1d fn('TO_CHAR', .., mask)", "tsql_expr.py", "def x99_new(n):\n    return fn('TO_CHAR', n, lit('FM9990.00'))\n",
+    ("fn('TO_CHAR', .., mask)", "tsql_expr.py", "def x99_new(n):\n    return fn('TO_CHAR', n, lit('FM9990.00'))\n",
      "fn:TO_CHAR", "tsql_expr.py:x99_new"),
-    ("L1d fn of a computed name", "tsql_expr.py", "def x99_new(n, k):\n    return fn('TO_' + k, n)\n", "fn:*",
+    ("fn of a computed name", "tsql_expr.py", "def x99_new(n, k):\n    return fn('TO_' + k, n)\n", "fn:*",
      "tsql_expr.py:x99_new"),
-    ("L1e _template('CAST(..)')", "tsql_query.py",
+    ("_template('CAST(..)')", "tsql_query.py",
      "def x99_new(n, rc):\n    return _template('CAST(p__x AS NUMERIC(10, 2))', rc, p__x=n)\n", "cast",
      "tsql_query.py:x99_new"),
     ("an exp.Cast builder in tsql_base", "tsql_base.py",
@@ -258,14 +260,14 @@ SCAN_SHAPES = (
      "tsql_expr.py:<module>"),
     ("a module-level set_type", "tsql_dml.py", "X99 = set_type(exp.Null(), 'int')\n", "type",
      "tsql_dml.py:<module>"),
-    ("L1i exp.cast", "tsql_expr.py", "def x99_new(n):\n    return exp.cast(n, 'INT')\n", "cast",
+    ("exp.cast", "tsql_expr.py", "def x99_new(n):\n    return exp.cast(n, 'INT')\n", "cast",
      "tsql_expr.py:x99_new"),
-    ("L1l typed_null", "tsql_dml.py", "def x99_new(rc):\n    return typed_null(rc, 'decimal(7,2)')\n", "cast",
+    ("typed_null", "tsql_dml.py", "def x99_new(rc):\n    return typed_null(rc, 'decimal(7,2)')\n", "cast",
      "tsql_dml.py:x99_new"),
-    ("L1l _node with a CAST text", "tsql_expr.py",
-     "def x99_new(x):\n    return tsql_dates._node(['CAST(', x, ' AS NUMERIC(7, 2))'], 'decimal(7,2)')\n", "text",
+    ("_node with a CAST text", "tsql_expr.py",
+     "def x99_new(x):\n    return tsql_date_nodes._node(['CAST(', x, ' AS NUMERIC(7, 2))'], 'decimal(7,2)')\n", "text",
      "tsql_expr.py:x99_new"),
-    ("L1l typed_literal with a type", "tsql_query.py",
+    ("typed_literal with a type", "tsql_query.py",
      "def x99_new():\n    return tsql_literals.typed_literal('DATE', '2024-01-01', tsql_type='int')\n", "type",
      "tsql_query.py:x99_new"),
     ("meta.update({'tsql_type': ..})", "tsql_expr.py", "def x99_new(n):\n    n.meta.update({'tsql_type': True})\n",
@@ -285,16 +287,6 @@ SCAN_SHAPES = (
      "tsql_x99.py:x99_new"),
 )
 L1F_SOURCE = "    own(exp.Cast(this=node, to=None), 'X99', 'decimal(7,2)')\n"
-
-
-def _refused(result, needle=None):
-    return result is not None and not result.ok and result.refusal.id == "R25" and (
-        needle is None or needle in result.refusal.message)
-
-
-def _internal(result):
-    import check_tsql
-    return check_tsql.internal_refusal(result) is not None
 
 
 def _scan():
@@ -326,45 +318,31 @@ def owner_registry(env):
               {"tsql_edges.py", "tsql_binding.py"} <= modules and "tsql_owner.py" not in modules, sorted(modules))
 
 
-def _calls_attr(function, module, name):
-    return function is not None and any(
-        isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == name
-        and isinstance(n.func.value, ast.Name) and n.func.value.id == module for n in ast.walk(function))
-
-
 def owner_wiring(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_final
     from tsql_translator import tsql_owner
-    lower = env.function("tsql_expr.py", "lower_cast")
+    lower = source_index.function("lower_cast")
     scoped = lower is not None and any(
-        isinstance(n, ast.With) and any(_calls_attr(item.context_expr, "tsql_owner", "owner_scope")
-                                        or (isinstance(item.context_expr, ast.Call)
-                                            and isinstance(item.context_expr.func, ast.Attribute)
-                                            and item.context_expr.func.attr == "owner_scope")
-                                        for item in n.items) for n in ast.walk(lower))
+        isinstance(n, ast.With) and any("owner_scope" in calls_of(item.context_expr) for item in n.items)
+        for n in ast.walk(lower))
     env.check("lower_cast runs the lowering of the conversion table inside tsql_owner.owner_scope", scoped)
-    env.check("fn and cast_to mark their builds (tsql_owner.mark)", _calls_attr(env.function(
-        "tsql_expr.py", "fn"), "tsql_owner", "mark") and _calls_attr(env.function("tsql_expr.py", "cast_to"),
-                                                                     "tsql_owner", "mark"))
+    env.check("fn and cast_to mark their builds (tsql_owner.mark)", all(
+        "mark" in calls_of(source_index.function(name)) for name in ("fn", "cast_to")))
     env.check("sql_type asks tsql_owner.type_owned before it honours a tsql_type mark, and records an unowned one",
-              _calls_attr(env.function("tsql_expr.py", "sql_type"), "tsql_owner", "type_owned")
-              and _calls_attr(env.function("tsql_expr.py", "sql_type"), "tsql_owner", "unowned"))
-    check = env.function("tsql_expr.py", "final_cast_check")
-    names = {n.func.id for n in ast.walk(check) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)} \
-        if check is not None else set()
+              {"type_owned", "unowned"} <= calls_of(source_index.function("sql_type")))
+    names = calls_of(source_index.function("final_cast_check"))
     env.check("final_cast_check runs the provenance and the whitelist on every node of the final tree",
               {"_final_owner", "_final_class", "_user_node"} <= names, sorted(names))
     env.check("exp.Cast is watched (its subclass exp.TryCast too) and the setter of Expression.type records the site",
               tsql_owner.watched(exp.TryCast(this=exp.Null(), to=exp.DataType.build("INT"))) == tsql_owner.KIND_CAST
               and getattr(exp.Expression.__dict__["type"].fset, "tsql_owner_property", None) is not None)
     held = {}
-    original = tsql_expr.final_cast_check
+    original = tsql_final.final_cast_check
 
     def capture(root, rc):
         held["root"] = root
         return original(root, rc)
-    try:
-        tsql_expr.final_cast_check = capture
+    with env.patched("final_cast_check", capture):
         for text, recipe in (("SELECT CAST(s_dec AS int) AS v FROM w_matrix", "x05_cast_int"),
                              ("SELECT CAST(s_int AS varchar(10)) AS v FROM w_matrix", "x09_cast_text")):
             for target in env.targets:
@@ -375,33 +353,33 @@ def owner_wiring(env):
                 env.check("a lowering of the conversion owner builds inside its scope on %s (%s: the marks of the "
                           "recipe %s)" % (target, text, recipe), result.ok and recipe in scopes,
                           (result.refusal, sorted(map(str, scopes))))
-    finally:
-        tsql_expr.final_cast_check = original
 
 
 def scanner_controls(env):
+    from tsql_translator import tsql_owner
     from tsql_translator import tsql_owner_sites
     owner_scan = _scan()
-    base = {name: env.source(name) for name in owner_scan.module_files(env.tool_dir)}
+    known = set(owner_scan.module_files(env.tool_dir))
+
+    def changed(file_name, text):
+        reviewed = {kind: {site: count for site, count in sites.items() if site.startswith(file_name + ":")}
+                    for kind, sites in tsql_owner_sites.BUILDERS.items()}
+        return owner_scan.difference(owner_scan.scan({file_name: text}), reviewed)
     for label, file_name, source, kind, site in SCAN_SHAPES:
-        sources = dict(base)
-        sources[file_name] = sources.get(file_name, "") + "\n\n" + source
-        changes = owner_scan.difference(owner_scan.scan(sources), tsql_owner_sites.BUILDERS)
+        text = source_index.text_of(file_name) if file_name in known else ""
+        changes = changed(file_name, text + "\n\n" + source)
         env.check("scan control %s: the real scan finds a new %s site %s" % (label, kind, site),
                   any(c[0] == kind and c[1] == site and c[3] > c[2] for c in changes), changes[:4])
-    sources = dict(base)
-    text = sources["tsql_expr.py"]
-    anchor = re.search(r"\ndef to_number\(node, num_kind, num_type, rc\):\n(    \"\"\".*?\"\"\"\n)", text, re.S)
-    if anchor is not None:
-        sources["tsql_expr.py"] = text[:anchor.end()] + L1F_SOURCE + text[anchor.end():]
-    changes = owner_scan.difference(owner_scan.scan(sources), tsql_owner_sites.BUILDERS)
-    env.check("scan control L1f: a new own(exp.Cast(..)) inside the listed to_number raises its counts (cast and "
-              "type of tsql_expr.py:to_number)", anchor is not None and {c[0] for c in changes
-                                                                       if c[1] == "tsql_expr.py:to_number"
-                                                                       and c[3] > c[2]} >= {"cast", "type"},
-              changes[:4])
-    helper = [c for c in owner_scan.difference(owner_scan.scan({"tsql_expr.py": "def own(n):\n    set_type(n, 1)\n"
-                                                                                  "\n\ndef x99(n):\n    own(n)\n"}),
+    owner = source_index.where("to_number")
+    first = source_index.function("to_number", owner).body[0].end_lineno
+    lines = source_index.text_of(owner).splitlines(keepends=True)
+    changes = changed(owner, "".join(lines[:first] + [L1F_SOURCE] + lines[first:]))
+    env.check("scan control: a new own(exp.Cast(..)) inside the listed to_number raises its counts (cast and "
+              "type of tsql_concat.py:to_number)", {c[0] for c in changes if c[1] == "%s:to_number" % owner
+                                                  and c[3] > c[2]} >= {"cast", "type"}, (owner, changes[:4]))
+    home = next(file_name for file_name, name in sorted(tsql_owner.HELPERS) if name == "own")
+    helper = [c for c in owner_scan.difference(owner_scan.scan({home: "def own(n):\n    set_type(n, 1)\n"
+                                                                      "\n\ndef x99(n):\n    own(n)\n"}),
                                                {}) if c[0] == "type"]
     env.check("scan control: a call inside a builder helper counts at its caller, as the run time does (own with no "
               "type is no type write)", helper == [], helper)
@@ -409,8 +387,11 @@ def scanner_controls(env):
 
 def _module_namespace(file_name):
     import importlib
-    module = importlib.import_module("tsql_translator." + file_name[:-3])
-    return dict(module.__dict__), module.__file__
+    namespace = {}
+    for part in ("tsql_base", "tsql_date_nodes", "tsql_nodes", file_name[:-3]):
+        module = importlib.import_module("tsql_translator." + part)
+        namespace.update(vars(module))
+    return namespace, module.__file__
 
 
 def _synthetic(file_name, source):
@@ -420,7 +401,7 @@ def _synthetic(file_name, source):
 
 
 def _with_rule(env, builder, text=BASE_FORM, target="oracle", mode="read", category="dml"):
-    from tsql_translator import tsql
+    from tsql_translator import tsql_rules
     from tsql_translator.tsql_base import Rule
 
     def rule(node, rc):
@@ -428,11 +409,8 @@ def _with_rule(env, builder, text=BASE_FORM, target="oracle", mode="read", categ
             return None
         return builder(node, rc)
     entry = Rule("X99", rule, nodes=(exp.Column,))
-    tsql.P9_RULES.append(entry)
-    try:
+    with env.patched("P9_RULES", tsql_rules.P9_RULES + [entry]):
         return env.translate(text, target, mode=mode, category=category)
-    finally:
-        tsql.P9_RULES.remove(entry)
 
 
 def runtime_controls(env):
@@ -446,7 +424,7 @@ def runtime_controls(env):
             result = _with_rule(env, builder, target=target)
             env.check("runtime control %s (%s:%s) is refused on %s (R25 internal: %s)" % (
                 label, file_name, SYNTHETIC, target, OWNER_NEEDLE),
-                _refused(result, OWNER_NEEDLE) and _internal(result), result.refusal or result.sql)
+                refused(result, OWNER_NEEDLE, internal=True) and internal_refusal(result), result.refusal or result.sql)
     source = ("from tsql_translator import tsql_owner\n\ndef x99_rule(node, rc):\n    with tsql_owner.owner_scope('x05_cast_int'):\n"
               "        return own(fn('TO_NUMBER', exp.Cast(this=node.copy(), to=exp.DataType.build('INT'))), 'X99', "
               "'int')\n")
@@ -457,21 +435,16 @@ def runtime_controls(env):
                   result.refusal)
     builder = _synthetic("tsql_expr.py", "def x99_rule(node, rc):\n    return exp.Cast(this=node.copy(), "
                                          "to=exp.DataType.build('INT'))\n")
-    saved = tsql_owner.BUILDERS
-    try:
-        reviewed = dict(saved)
-        reviewed["cast"] = dict(saved.get("cast", {}), **{"tsql_expr.py:%s" % SYNTHETIC: 1})
-        tsql_owner.BUILDERS = reviewed
+    listed = dict(tsql_owner.BUILDERS.get("cast", {}), **{"tsql_expr.py:%s" % SYNTHETIC: 1})
+    with env.patched("BUILDERS", dict(tsql_owner.BUILDERS, cast=listed)):
         for target in env.targets:
             result = _with_rule(env, builder, target=target)
             env.check("runtime control: a CAST at a reviewed site (listed in BUILDERS) translates on %s" % target,
                       result.ok, result.refusal)
-    finally:
-        tsql_owner.BUILDERS = saved
     for target in env.targets:
         result = _with_rule(env, builder, target=target)
         env.check("runtime control: the same CAST at an unlisted site is refused on %s (the patch was restored)"
-                  % target, _refused(result, OWNER_NEEDLE), result.refusal or result.sql)
+                  % target, refused(result, OWNER_NEEDLE, internal=True), result.refusal or result.sql)
 
 
 DATE_FORMS = ("SELECT CONVERT(varchar(10), order_date, 120) AS d FROM orders",
@@ -481,14 +454,14 @@ DATE_FORMS = ("SELECT CONVERT(varchar(10), order_date, 120) AS d FROM orders",
 
 
 def date_watch_control(env):
-    from tsql_translator import tsql_dates
+    from tsql_translator import tsql_date_nodes
     from tsql_translator import tsql_owner
     builder = _synthetic("tsql_dates.py", "def x99_rule(node, rc):\n    return _node(['CAST(', node.copy(), "
                                           "' AS NUMERIC(7, 2))'])\n")
-    watched = tsql_owner.watched(tsql_dates.DateSql(this="x")) == tsql_owner.KIND_DATE
+    watched = tsql_owner.watched(tsql_date_nodes.DateSql(this="x")) == tsql_owner.KIND_DATE
     try:
         if not watched:
-            tsql_owner.watch(tsql_dates.DateSql, tsql_owner.KIND_DATE)
+            tsql_owner.watch(tsql_date_nodes.DateSql, tsql_owner.KIND_DATE)
         for text in DATE_FORMS:
             for target in env.targets:
                 result = env.translate(text, target, category="dates")
@@ -498,22 +471,24 @@ def date_watch_control(env):
             result = _with_rule(env, builder, target=target)
             env.check("date watch: a DateSql with a CAST text at a new site (tsql_dates.py:%s) is refused on %s (R25 "
                       "internal: %s)" % (SYNTHETIC, target, OWNER_NEEDLE),
-                      _refused(result, OWNER_NEEDLE) and _internal(result), result.refusal or result.sql)
+                      refused(result, OWNER_NEEDLE, internal=True) and internal_refusal(result),
+                      result.refusal or result.sql)
     finally:
         if not watched:
-            tsql_owner.unwatch(tsql_dates.DateSql)
-    restored = tsql_owner.watched(tsql_dates.DateSql(this="x")) == (tsql_owner.KIND_DATE if watched else None)
+            tsql_owner.unwatch(tsql_date_nodes.DateSql)
+    restored = tsql_owner.watched(tsql_date_nodes.DateSql(this="x")) == (tsql_owner.KIND_DATE if watched else None)
     env.check("date watch: the watch of the date class is as it was (%s)" % ("on" if watched else "off"), restored)
     if not watched:
         for target in env.targets:
             result = _with_rule(env, builder, target=target)
             env.check("date watch off: the run time does not see the DateSql text on %s (the call-site registry does: "
-                      "scan control 'L1l _node with a CAST text')" % target, not _refused(result, OWNER_NEEDLE),
+                      "scan control '_node with a CAST text')" % target,
+                      not refused(result, OWNER_NEEDLE, internal=True),
                       result.refusal)
 
 
 def type_mark_rule(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     from tsql_translator import tsql_owner
     from tsql_translator.tsql_base import build_type, set_type
     int_type = build_type("int")
@@ -524,19 +499,16 @@ def type_mark_rule(env):
         return dtype.sql(dialect="tsql").lower() if dtype is not None else None
     node = writer(exp.Paren(this=exp.Literal.string("abc")), None)
     env.check("sql_type ignores a tsql_type mark that a new translator function wrote (the type of '(abc)' stays "
-              "varchar(3), not int)", text(tsql_expr.sql_type(node)) == "varchar(3)", text(tsql_expr.sql_type(node)))
-    saved = tsql_owner.BUILDERS
-    try:
-        tsql_owner.BUILDERS = dict(saved, type=dict(saved.get("type", {}), **{"tsql_expr.py:%s" % SYNTHETIC: 1}))
+              "varchar(3), not int)", text(tsql_types.sql_type(node)) == "varchar(3)", text(tsql_types.sql_type(node)))
+    listed = dict(tsql_owner.BUILDERS.get("type", {}), **{"tsql_expr.py:%s" % SYNTHETIC: 1})
+    with env.patched("BUILDERS", dict(tsql_owner.BUILDERS, type=listed)):
         node = writer(exp.Paren(this=exp.Literal.string("abc")), None)
         env.check("sql_type honours the same mark when its site is reviewed (int)",
-                  text(tsql_expr.sql_type(node)) == text(int_type), text(tsql_expr.sql_type(node)))
-    finally:
-        tsql_owner.BUILDERS = saved
+                  text(tsql_types.sql_type(node)) == text(int_type), text(tsql_types.sql_type(node)))
     node = set_type(exp.Paren(this=exp.Literal.string("abc")), "int")
     env.check("sql_type honours a mark that code outside the translator modules wrote (a tool or a check: int)",
-              text(tsql_expr.sql_type(node)) == text(int_type) and tsql_owner.type_provenance(node) == (None, None),
-              (text(tsql_expr.sql_type(node)), tsql_owner.type_provenance(node)))
+              text(tsql_types.sql_type(node)) == text(int_type) and tsql_owner.type_provenance(node) == (None, None),
+              (text(tsql_types.sql_type(node)), tsql_owner.type_provenance(node)))
     copy = writer(exp.Paren(this=exp.Literal.string("abc")), None).copy()
     env.check("a copy keeps the provenance of the type write (node.copy copies meta)",
               tsql_owner.type_provenance(copy) == (None, "tsql_expr.py:%s" % SYNTHETIC),
@@ -553,34 +525,30 @@ def final_whitelist(env):
                               ("RULE_FUNCTIONS", rule_functions, getattr(tsql_owner_sites, "RULE_FUNCTIONS", {}))):
         diff = {t: (sorted(set(now[t]) - set(frozen.get(t, ()))), sorted(set(frozen.get(t, ())) - set(now[t])))
                 for t in now if set(now[t]) != set(frozen.get(t, ()))}
-        env.check("the whitelist %s equals a new derivation (corpus parse, GA catalogue, translator names; else run "
-                  "owner_scan.py --write and review it)" % name, not diff, diff)
+        env.check("the whitelist %s equals a new derivation (corpus parse, function catalogue, translator names; else "
+                  "run owner_scan.py --write and review it)" % name, not diff, diff)
     for text in ("SELECT CBRT(f) AS r FROM ff", "SELECT TO_CHAR(n) AS r FROM fs", "SELECT FOO_BAR(n) AS r FROM fs"):
         for target in env.targets:
             result = env.translate(text, target, category="funcs")
             env.check("whitelist: %s is refused on %s with its reason (not internal; a name that "
                       "SQL Server does not have is refused with its SQL Server error)" % (text, target),
-                      _refused(result, NOT_SQLSERVER_NEEDLE) and not _internal(result), result.refusal or result.sql)
+                      refused(result, NOT_SQLSERVER_NEEDLE), result.refusal or result.sql)
     for text in ("SELECT TYPEPROPERTY('int', 'Precision') AS r FROM fs", "SELECT IS_MEMBER('db_owner') AS r FROM fs"):
         for target in env.targets:
             result = env.translate(text, target, category="funcs")
             env.check("whitelist: the T-SQL function %s that no rule knows is refused on %s with its reason (not "
-                      "internal)" % (text, target), _refused(result, WHITELIST_NEEDLE) and not _internal(result),
+                      "internal)" % (text, target), refused(result, WHITELIST_NEEDLE),
                       result.refusal or result.sql)
     for target in env.targets:
         result = env.translate("SELECT dbo.FOO_BAR(n) AS r FROM fs", target, category="funcs")
         env.check("whitelist: a schema-qualified user function is not refused by the whitelist on %s" % target,
-                  not _refused(result, WHITELIST_NEEDLE) and not _refused(result, NOT_SQLSERVER_NEEDLE),
+                  not refused(result, WHITELIST_NEEDLE) and not refused(result, NOT_SQLSERVER_NEEDLE),
                   result.refusal)
-    saved = tsql_owner.FINAL_CLASSES
-    try:
-        tsql_owner.FINAL_CLASSES = {t: frozenset(v - {"Sqrt"}) for t, v in saved.items()}
+    with env.patched("FINAL_CLASSES", {t: frozenset(v - {"Sqrt"}) for t, v in tsql_owner.FINAL_CLASSES.items()}):
         for target in env.targets:
             result = env.translate("SELECT SQRT(f) AS r FROM ff", target, category="funcs")
             env.check("whitelist control: with Sqrt out of the class whitelist SQRT is refused on %s" % target,
-                      _refused(result, WHITELIST_NEEDLE), result.refusal or result.sql)
-    finally:
-        tsql_owner.FINAL_CLASSES = saved
+                      refused(result, WHITELIST_NEEDLE), result.refusal or result.sql)
     for target in env.targets:
         result = env.translate("SELECT SQRT(f) AS r FROM ff", target, category="funcs")
         env.check("whitelist control: SQRT translates on %s with the reviewed whitelist" % target, result.ok,
@@ -592,7 +560,7 @@ def internal_forms(env):
         for target in env.targets:
             result = env.translate(text, target, mode="write")
             env.check("internal-refusal check: %s .. translates on %s with no internal refusal" % (text[:70], target),
-                      result.ok and not _internal(result), result.refusal or "ok")
+                      result.ok and not internal_refusal(result), result.refusal or "ok")
 
 
 def ledger_controls(env):
@@ -611,29 +579,20 @@ def ledger_controls(env):
         ledger.decide(edge, "parent", obligation="D14")
 
     for label, patch, needle in (("an edge with no decision", open_edge, "has no decision"),
-                                 ("a parent obligation that no rule discharged", undischarged, "needs rule D14")):
-        try:
-            tsql_edges.elaborate = patch
+                                 ("a parent obligation that no rule discharged", undischarged, "was left to a step")):
+        with env.patched("elaborate", patch):
             for target in env.targets:
                 result = env.translate(BASE_FORM, target)
                 env.check("ledger control: %s is refused on %s (R25 internal)" % (label, target),
-                          _refused(result, needle) and _internal(result), result.refusal or result.sql)
-        finally:
-            tsql_edges.elaborate = original
+                          refused(result, needle, internal=True) and internal_refusal(result),
+                          result.refusal or result.sql)
     text = "SELECT ISNULL(s_date, s_dtm) AS v FROM w_matrix"
-    if not tsql_edges.SIGNATURES:
-        env.check("ledger control L1.3: the edge pass has no signature yet (G0 state); the X12 control waits for GH",
-                  True)
-        return
-    decide = tsql_edges.Ledger.decide
-    try:
-        tsql_edges.Ledger.decide = lambda self, edge, decision, **kw: edge
+    with env.patched("decide", lambda self, edge, decision, **kw: edge, tsql_edges.Ledger):
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("ledger control L1.3: with the edge decisions taken away, %s is refused on %s" % (text, target),
-                      _refused(result, "has no decision") and _internal(result), result.refusal or result.sql)
-    finally:
-        tsql_edges.Ledger.decide = decide
+            env.check("ledger control: with the edge decisions taken away, %s is refused on %s" % (text, target),
+                      refused(result, "has no decision", internal=True) and internal_refusal(result),
+                      result.refusal or result.sql)
 
 
 def common_idioms(env):
@@ -644,7 +603,7 @@ def common_idioms(env):
             result = env.translate(text, target, mode=mode, category=category)
             if not result.ok:
                 refused[target].append("%s (%s)" % (label, result.refusal.id))
-            if _internal(result):
+            if internal_refusal(result):
                 internal.append((target, label, result.refusal.message[:120]))
     env.check("common idioms: no internal refusal (%d idioms, both targets)" % len(IDIOMS), not internal, internal[:6])
     for target in env.targets:
@@ -657,21 +616,33 @@ def common_idioms(env):
 
 def byte_equal_controls(env):
     from static_checks import byte_equal
-    records = [["a", "oracle", True, "SELECT 1", None], ["b", "oracle", True, "SELECT 2", 0],
-               ["c", "oracle", True, "SELECT 3", 2], ["d", "oracle", False, "R25", 0]]
-    base = [["a", "oracle", True, "SELECT 1", None], ["b", "oracle", True, "SELECT 9", None],
-            ["c", "oracle", True, "SELECT 4", None], ["d", "oracle", False, "R25", None]]
-    result = byte_equal.compare(records, base)
+
+    def record(case, edged=None, **changed):
+        plain = {"sql": "SELECT 1", "keyword": "SELECT", "warnings": [], "returning": None, "refusal": None,
+                 "internal": False}
+        return {"id": case, "target": "oracle", "edged": edged, "translation": {**plain, **changed}}
+    refused = {"sql": None, "keyword": None, "refusal": "R25"}
+    records = [record("a"), record("b", 0, sql="SELECT 2"), record("c", 2, sql="SELECT 3"), record("d", 0, **refused)]
+    base = [record("a"), record("b", sql="SELECT 9"), record("c", sql="SELECT 4"), record("d", **refused)]
+    result = byte_equal.compare(records, base, skip_edged=True)
     env.check("byte-equal compare: equal, a different statement and an edged statement are counted apart",
               result["equal"] == 2 and result["edged"] == 1 and [d[0] for d in result["differ"]] == ["b"]
               and not result["missing"], result)
+    result = byte_equal.compare(records, base)
+    env.check("byte-equal compare: an edged statement is compared too, but with skip_edged",
+              result["equal"] == 2 and result["edged"] == 0 and [d[0] for d in result["differ"]] == ["b", "c"], result)
+    changes = {"warnings": ["W01"], "keyword": "WITH", "returning": [["id", "int"]], "internal": True}
+    unseen = [name for name, value in changes.items()
+              if [d[2] for d in byte_equal.compare([record("a", **{name: value})], [record("a")])["differ"]] != [name]]
+    env.check("byte-equal compare: another warning, keyword, returning list or an internal refusal is a difference",
+              not unseen, unseen)
     cases = byte_equal.load_cases(("funcs",), 3)
     head = byte_equal.translate_all(cases, capture=True)
     again = byte_equal.translate_all(cases)
     result = byte_equal.compare(head, again)
     env.check("byte-equal: the head against itself is equal on %d translations and the ledger capture ran for each "
-              "translated statement" % len(head), result["equal"] == len(head) and any(r[2] for r in head)
-              and all(r[4] is not None for r in head if r[2]), result)
+              "translated statement" % len(head), result["equal"] == len(head) and any(r["translation"]["sql"] for r in head)
+              and all(r["edged"] is not None for r in head if r["translation"]["sql"]), result)
     changed = byte_equal.translate_all(cases, disabled=frozenset({"S01"}))
     result = byte_equal.compare(head, changed)
     env.check("byte-equal control: a disabled rule (S01) makes the comparison differ", result["differ"],
@@ -684,12 +655,9 @@ def byte_equal_controls(env):
         ledger = tsql_edges.ledger_of(rc)
         edge = ledger.record(tsql_edges.Edge(parent=root, slot="expressions", index=0, child=root, context="result"))
         ledger.decide(edge, "child")
-    try:
-        tsql_edges.elaborate = edged
+    with env.patched("elaborate", edged):
         marked = byte_equal.translate_all(cases, capture=True)
-    finally:
-        tsql_edges.elaborate = original
-    result = byte_equal.compare(marked, changed)
+    result = byte_equal.compare(marked, changed, skip_edged=True)
     env.check("byte-equal control: a statement with a non-identity edge is edged (not compared) through the ledger "
               "capture", result["edged"] == len(marked) and not result["differ"], result)
 

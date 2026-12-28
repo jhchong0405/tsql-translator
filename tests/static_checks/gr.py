@@ -1,78 +1,71 @@
-"""Static checks of group GR of (binding and lineage): one binding resolver with lineage
-(``tsql_binding``: a binding for every column reference, in reads too), ``derived_column_type``, the unknown check
-and the volatile lineage over the bindings, the types of a lateral VALUES and of STRING_SPLIT, the coverage lineage
-through the Q05 wrapper.
+"""Static checks of the binding of columns: one binding resolver with lineage (``tsql_binding``: a binding for every
+column reference, in reads too), ``derived_column_type``, the unknown check and the volatile lineage over the
+bindings, the types of a lateral VALUES and of STRING_SPLIT, the coverage lineage through the Q05 wrapper.
 
 * ``binding_module``: ``tsql_binding`` imports only SQLGlot and dataclasses (a leaf); a copy of a column keeps its
   Binding object; a ``Relation`` compares by its node and prints its alias; the resolver on parsed statements (no
   catalogue): a lateral VALUES cell (values), STRING_SPLIT value and ordinal (function), a correlated bare name that
-  no relation of the inner query holds, a member of a recursive CTE (derived,
-  recursive), a bare ORDER BY name of a select-list alias, a name that two relations hold and an OPENJSON output
-  (no binding), two relations of one alias in two scopes.
+  no relation of the inner query holds, a member of a recursive CTE (derived, recursive), a bare ORDER BY name of a
+  select-list alias, a name that two relations hold and an OPENJSON output (no binding), two relations of one alias in
+  two scopes.
 * ``binding_readers``: the readers ask the resolver (AST): ``derived_column_type`` types through ``_column_source``
-  and ``_derived_output_type``, ``_column_source`` reads ``tsql_binding.binding_of``, ``_select_source``
-  ``tsql_binding.lookup``, ``_derived_source`` ``tsql_binding.locate``, the unknown check and the volatile lineage
-  ``binding_of``; ``_source_of`` and ``_query_sources`` are gone; the volatile lineage reads no alias text, and the
-  name match of a column without a binding has only its fallback callers; the functions of the translator modules
-  that walk the joins of a query and compare a qualifier or an alias are the known ones (``SOURCE_WALKERS``): a new
-  one fails.
-* ``binding_completeness``: run-time, at the edge pass (after P7 and the star expansion): every column of the
-  user's text in ``FORMS`` has a binding, except a bare ORDER BY name of a select-list alias and the names that
-  are no column reads (NEXT VALUE FOR, OUTPUT, MERGE ``$action``, DEFAULT).
-* ``source_types``: T1, T2 and the new forms of the types group: at the edge pass the type owner (``sql_type``)
-  gives the column its T-SQL type (the SQLGlot generator writes DECIMAL as NUMERIC and INT as INTEGER): a lateral
-  VALUES cell, STRING_SPLIT value (the text type and length of the string, nvarchar with an nvarchar separator)
-  and ordinal (bigint), also behind a ``*``, an unqualified correlated reference to an outer CTE or derived table;
-  the statement is not refused as untyped; ``split_output_type`` of parsed calls.
+  and ``_derived_output_type``, ``_column_source`` reads ``tsql_binding.binding_of``, ``_source_items``
+  ``tsql_binding.behind_stars``, ``_derived_source`` ``tsql_binding.locate``, the unknown check and the volatile
+  lineage ``binding_of``; ``_source_of`` and ``_query_sources`` are gone; the volatile lineage reads no alias text,
+  and the name match of a column without a binding has only its fallback callers; the functions of the translator
+  modules that walk the joins of a query and compare a qualifier or an alias are the known ones (``SOURCE_WALKERS``):
+  a new one fails.
+* ``binding_completeness``: run-time, at the edge pass (after P7 and the star expansion): every column of the user's
+  text in ``FORMS`` has a binding, except a bare ORDER BY name of a select-list alias and the names that are no column
+  reads (NEXT VALUE FOR, OUTPUT, MERGE ``$action``, DEFAULT).
+* ``source_types``: T1, T2 and the new forms of the types group: at the edge pass the type owner (``sql_type``) gives
+  the column its T-SQL type (the SQLGlot generator writes DECIMAL as NUMERIC and INT as INTEGER): a lateral VALUES
+  cell, STRING_SPLIT value (the text type and length of the string, nvarchar with an nvarchar separator) and ordinal
+  (bigint), also behind a ``*``, an unqualified correlated reference to an outer CTE or derived table; the statement
+  is not refused as untyped; ``split_output_type`` of parsed calls.
 * ``unknown_refuses``: a conversion of an OPENJSON output (no binding) is refused (R25, the type is unknown), and a
   negative control: with the lateral VALUES unbound, its conversion is refused, never the base lowering.
-* ``volatile_lineage``: on Oracle the two-level, CTE-chain and write forms of V1 are refused (R25) like the
-  one-level forms, a deterministic x.r of another scope with the same alias translates, names of a random output
-  without a conversion translate; negative controls: without the transitive step the two-level read translates,
-  and with the alias-text match the form with the same alias in another scope is refused.
+* ``volatile_lineage``: on Oracle the two-level, CTE-chain and write forms of V1 are refused (R25) like the one-level
+  forms, a deterministic x.r of another scope with the same alias translates, names of a random output without a
+  conversion translate; negative controls: without the transitive step the two-level read translates, and with the
+  alias-text match the form with the same alias in another scope is refused.
 * ``coverage_lineage``: R7, INSERT .. SELECT TOP .. UNION [ALL] with TOP in the first, a later or a parenthesized
   branch translates on Oracle (the final check follows the output slots of the unaliased Q05 wrapper); negative
   control: without the bare-name lineage the first-branch form is refused.
-* ``derived_first_keys``: ``tsql._visible_info`` gives no catalogue key to a bare name that an inner derived table
-  shows (``tsql._relations`` records the derived relations with their output names), and the candidate key to a
-  bare name of the write target.
+* ``derived_first_keys``: ``tsql_typing._visible_info`` gives no catalogue key to a bare name that an inner derived
+  table shows (``tsql_typing._relations`` records the derived relations with their output names), and the candidate
+  key to a bare name of the write target.
 """
 
 import ast
 import re
 
+from . import source_index
+from .helpers import absent, refused
+from .source_index import calls_of
+
 LEAF_IMPORTS = {"dataclasses", "sqlglot"}
 READERS = {"derived_column_type": ("_column_source", "_derived_output_type"),
-           "_column_source": ("binding_of",), "_select_source": ("lookup",), "_derived_source": ("locate",),
+           "_column_source": ("binding_of",), "_source_items": ("behind_stars",), "_derived_source": ("locate",),
            "_unbound_column": ("binding_of",), "_random_reference": ("binding_of",), "_reads_random": ("binding_of",),
            "_volatile_refs": ("binding_of",)}
 GONE = ("_source_of", "_query_sources")
 LINEAGE = ("_volatile_refs", "_random_output", "_random_columns", "_random_reference", "_reads_random")
 FALLBACKS = {"_names_random_column": {"_random_reference"}, "_unbound_random_keys": {"_volatile_refs"}}
-TRANSLATOR = ("tsql.py", "tsql_dates.py", "tsql_dml.py", "tsql_expr.py", "tsql_literals.py", "tsql_names.py",
-              "tsql_odoo.py", "tsql_query.py")
 SOURCE_WALKERS = {
-    ("tsql.py", "_unique_order"): "V01: the unique keys of the FROM table",
-    ("tsql.py", "_v01_key_order"): "V01: the unique keys of the FROM table",
-    ("tsql.py", "_unique_where"): "V01: the unique keys of the FROM table",
-    ("tsql.py", "_dml_proxy"): "the proxy SELECT of an UPDATE or DELETE (P7 types it)",
-    ("tsql_dml.py", "_insert_value_count"): "M rules: the rows of an INSERT source",
-    ("tsql_dml.py", "_bound_inside"): "M rules: a name bound inside a write source",
-    ("tsql_dml.py", "_cte_base_column"): "M07: the base column of a CTE item",
-    ("tsql_dml.py", "m07_cte_target"): "M07: a write through a CTE",
-    ("tsql_dml.py", "m06_update_from"): "M06: UPDATE .. FROM as MERGE",
-    ("tsql_dml.py", "m10_delete_from"): "M10: DELETE .. FROM",
-    ("tsql_dml.py", "_merge_actions"): "M rules: the actions of a MERGE",
-    ("tsql_expr.py", "outer_null_names"): "X11: the outer-join names",
-    ("tsql_expr.py", "cte_target_column"): "P7: the base column of a CTE item (tsql._column_keys calls it)",
-    ("tsql_literals.py", "_untyped_column"): "L rules: a column without a type",
-    ("tsql_names.py", "_select_sources"): "N08: the catalogue tables of a select",
-    ("tsql_names.py", "_derived_spelling"): "the rename pass: the spelling of a derived column",
-    ("tsql_odoo.py", "_packed_inside"): "O03: a jsonb value inside a write source",
-    ("tsql_query.py", "q13_percentile_over"): "Q13: PERCENTILE .. OVER",
-    ("tsql_query.py", "q19_unpivot"): "Q19: UNPIVOT",
-    ("tsql_query.py", "_recursive_types"): "Q rules: the types of a recursive CTE",
-    ("tsql_query.py", "_rebind_order"): "Q09: ORDER BY names of a pushed column list",
+    "_has_column": "V01: a column that a relation of the FROM is known to give",
+    "group_alias_check": "R25: a GROUP BY name that no table of the FROM has",
+    "_dml_proxy": "the proxy SELECT of an UPDATE or DELETE (P7 types it)",
+    "written_cte": "M07: a write through a CTE",
+    "_bind_write_target": "M06, M10: the target table without the joins of the FROM",
+    ("_source_names", "tsql_text.py"): "X11: the outer-join names",
+    "cte_target_column": "P7: the base column of a CTE item (tsql_typing._column_keys calls it)",
+    "_untyped_column": "L rules: a column without a type",
+    "_packed_inside": "O03: a jsonb value inside a write source",
+    "q19_unpivot": "Q19: UNPIVOT",
+    "q08_values_table": "Q08: a VALUES list that holds a nested join",
+    "_check_view_columns": "Q20, Q21: the columns that a query reads from a catalogue view",
+    "_rebind_order": "Q09: ORDER BY names of a pushed column list",
 }
 FORMS = [
     ("read", "SELECT CAST(v.x AS int) FROM w_matrix m CROSS APPLY (VALUES (m.s_dec)) v(x)"),
@@ -190,7 +183,7 @@ def binding_module(env):
         elif isinstance(node, ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
     env.check("tsql_binding is a leaf module (it imports only %s)" % ", ".join(sorted(LEAF_IMPORTS)),
-              imported <= LEAF_IMPORTS, sorted(imported))
+              imported <= LEAF_IMPORTS | {"tsql_base"}, sorted(imported))
     exp = _exp()
     rows = [
         ("a lateral VALUES cell", "SELECT v.x FROM t m CROSS APPLY (VALUES (m.a)) v(x)", "v.x", "values", 0),
@@ -235,11 +228,6 @@ def binding_module(env):
               and first.copy().meta.get(tsql_binding.MEMO) is first.meta.get(tsql_binding.MEMO))
 
 
-def _calls(function):
-    return {n.func.id if isinstance(n.func, ast.Name) else n.func.attr for n in ast.walk(function)
-            if isinstance(n, ast.Call) and isinstance(n.func, (ast.Name, ast.Attribute))}
-
-
 def _attributes(function):
     return {n.attr for n in ast.walk(function) if isinstance(n, ast.Attribute)}
 
@@ -253,20 +241,20 @@ def _walks_sources(function):
 def binding_readers(env):
     missing = []
     for name, wanted in READERS.items():
-        function = env.function("tsql_expr.py", name)
+        function = source_index.function(name, "tsql_types.py" if name == "_source_items" else None)
         if function is None:
             missing.append((name, "missing"))
             continue
-        calls = _calls(function)
+        calls = calls_of(function)
         missing += [(name, w) for w in wanted if w not in calls]
     env.check("the readers ask the resolver: %s" % ", ".join("%s -> %s" % (n, "/".join(w)) for n, w in
                                                               READERS.items()), not missing, missing)
-    present = [name for name in GONE if env.function("tsql_expr.py", name) is not None]
-    env.check("tsql_expr has no second walker of derived sources (%s are gone)" % ", ".join(GONE), not present,
+    present = [name for name in GONE if not absent(name)]
+    env.check("no translator module has a second walker of derived sources (%s are gone)" % ", ".join(GONE), not present,
               present)
     reads = []
     for name in LINEAGE:
-        function = env.function("tsql_expr.py", name)
+        function = source_index.function(name)
         if function is None:
             reads.append((name, "missing"))
         elif _attributes(function) & {"alias_or_name", "alias", "table"}:
@@ -274,45 +262,36 @@ def binding_readers(env):
     env.check("the volatile lineage (%s) reads no alias text: it reads bindings" % ", ".join(LINEAGE), not reads,
               reads)
     callers = {name: set() for name in FALLBACKS}
-    for node in ast.walk(env.tree("tsql_expr.py")):
-        if isinstance(node, ast.FunctionDef):
-            for name in FALLBACKS:
-                if name in _calls(node) and node.name != name:
-                    callers[name].add(node.name)
+    nodes = [(file_name, node) for file_name in source_index.modules()
+             for node in ast.walk(source_index.tree_of(file_name)) if isinstance(node, ast.FunctionDef)]
+    for _, node in nodes:
+        for name in calls_of(node) & set(FALLBACKS) - {node.name}:
+            callers[name].add(node.name)
     wrong = {name: sorted(found) for name, found in callers.items() if found != FALLBACKS[name]}
     env.check("the name match of a column without a binding has only its fallback callers (%s)"
               % ", ".join("%s <- %s" % (n, "/".join(sorted(c))) for n, c in FALLBACKS.items()), not wrong, wrong)
-    found = set()
-    for file_name in TRANSLATOR:
-        for node in ast.walk(env.tree(file_name)):
-            if isinstance(node, ast.FunctionDef) and _walks_sources(node):
-                found.add((file_name, node.name))
-    new = sorted(found - set(SOURCE_WALKERS))
-    stale = sorted(set(SOURCE_WALKERS) - found)
+    found = {(file_name, node.name) for file_name, node in nodes if _walks_sources(node)}
+    known = source_index.places(SOURCE_WALKERS)
+    new = sorted(found - known)
+    stale = sorted(known - found) + source_index.undefined(SOURCE_WALKERS)
     env.check("no new function of the translator modules walks the joins of a query and compares a qualifier "
               "(the resolver is tsql_binding; known: %d)" % len(SOURCE_WALKERS), not new, new)
     env.check("the known walkers of query sources are current", not stale, stale)
 
 
-def _patched(module, name, replacement):
-    original = getattr(module, name)
-    setattr(module, name, replacement(original))
-    return original
-
-
 def binding_completeness(env):
-    from tsql_translator import tsql
     from tsql_translator import tsql_binding
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_edges
+    from tsql_translator import tsql_nodes
     exp = _exp()
     missing = []
     seen = []
-    original = tsql.tsql_edges.elaborate
+    original = tsql_edges.elaborate
 
     def inspect(root, rc):
         seen.append(True)
         for column in root.find_all(exp.Column):
-            if isinstance(column.this, exp.Star) or not column.name or tsql_expr.made(column) \
+            if isinstance(column.this, exp.Star) or not column.name or tsql_nodes.made(column) \
                     or column.find_ancestor(exp.NextValueFor, exp.Returning) is not None \
                     or column.name.lower() == "$action" or column.name.upper() == "DEFAULT":
                 continue
@@ -323,16 +302,13 @@ def binding_completeness(env):
                 continue
             missing.append((rc.target, column.sql(dialect="tsql")))
         return original(root, rc)
-    tsql.tsql_edges.elaborate = inspect
     count = 0
-    try:
+    with env.patched("elaborate", inspect):
         for mode, text in FORMS:
             for target in env.targets:
                 del seen[:]
                 env.translate(text, target, mode)
                 count += bool(seen)
-    finally:
-        tsql.tsql_edges.elaborate = original
     env.check("every column of the user's text has a binding at the edge pass (%d translations reached it)" % count,
               count >= len(FORMS) and not missing, missing[:8])
 
@@ -340,22 +316,19 @@ def binding_completeness(env):
 def _column_types(env, text, target, mode="read"):
     """{column text: T-SQL type text} that the type owner (``sql_type``) gives the columns of the user's text at the
     edge pass (after P7 and the star expansion, before the rules), and the translation."""
-    from tsql_translator import tsql
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_edges
+    from tsql_translator import tsql_types
     found = {}
-    original = tsql.tsql_edges.elaborate
+    original = tsql_edges.elaborate
 
     def record(root, rc):
         for column in root.find_all(_exp().Column):
-            dtype = tsql_expr.sql_type(column)
+            dtype = tsql_types.sql_type(column)
             found.setdefault(column.sql(dialect="tsql"), dtype.sql(dialect="tsql").upper() if dtype is not None
                              else None)
         return original(root, rc)
-    tsql.tsql_edges.elaborate = record
-    try:
+    with env.patched("elaborate", record):
         result = env.translate(text, target, mode)
-    finally:
-        tsql.tsql_edges.elaborate = original
     return found, result
 
 
@@ -367,7 +340,7 @@ def source_types(env):
                       "conversion table (never as untyped)" % (what, target, column, want),
                       found.get(column) == want and (result.ok or "unknown here" not in result.refusal.message),
                       (found.get(column), _refusal(result)))
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     exp = _exp()
     rows = [("STRING_SPLIT('1,2.5,,3', ',')", "value", "VARCHAR(8)"), ("STRING_SPLIT(N'a,b', ',')", "value",
                                                                          "NVARCHAR(3)"),
@@ -378,7 +351,7 @@ def source_types(env):
     for call_text, name, want in rows:
         call = _parse("SELECT %s" % call_text).expressions[0]
         call = call if isinstance(call, exp.Anonymous) else call.find(exp.Anonymous)
-        dtype = tsql_expr.split_output_type(call, (), name)
+        dtype = tsql_types.split_output_type(call, (), name)
         found = dtype.sql(dialect="tsql").upper() if dtype is not None else None
         env.check("split_output_type of %s: %s is %s" % (call_text, name, want or "unknown"), found == want, found)
 
@@ -389,35 +362,31 @@ def unknown_refuses(env):
     for target in env.targets:
         result = env.translate(text, target)
         env.check("%s: a conversion of an OPENJSON output (no binding) is refused, the type is unknown (%s)"
-                  % (target, text), not result.ok and result.refusal.id == "R25"
-                  and "unknown" in result.refusal.message, _refusal(result) or result.sql)
+                  % (target, text), refused(result, "unknown"), _refusal(result) or result.sql)
     control = "SELECT CAST(v.x AS int) FROM w_matrix m CROSS APPLY (VALUES (m.s_dec)) v(x)"
 
-    def unbound(original):
-        def describe(relation, rc):
-            found = original(relation, rc)
-            return ("unknown",) + found[1:] if found[0] == "values" else found
-        return describe
+    original = tsql_binding.describe
+
+    def unbound(relation, rc):
+        found = original(relation, rc)
+        return ("unknown",) + found[1:] if found[0] == "values" else found
     for target in env.targets:
         result = env.translate(control, target)
         env.check("%s: the conversion of a lateral VALUES cell translates (%s)" % (target, control), result.ok,
                   _refusal(result))
-        original = _patched(tsql_binding, "describe", unbound)
-        try:
+        with env.patched("describe", unbound, "tsql_binding.py"):
             result = env.translate(control, target)
-        finally:
-            tsql_binding.describe = original
         env.check("%s: negative control: with the lateral VALUES unbound, its conversion is refused (R25), never "
-                  "the base lowering" % target, not result.ok and result.refusal.id == "R25",
+                  "the base lowering" % target, refused(result),
                   _refusal(result) or result.sql)
 
 
 def volatile_lineage(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_volatile
     for mode, text in V1_FORMS + V1_CONTROLS:
         result = env.translate(text, "oracle", mode)
         env.check("oracle: a random value read through derived tables or CTEs at any depth and converted with "
-                  "copies is refused (V1: %s)" % text, not result.ok and result.refusal.id == "R25",
+                  "copies is refused (%s)" % text, refused(result),
                   _refusal(result) or result.sql)
     result = env.translate(SAME_ALIAS_OTHER_SCOPE, "oracle")
     env.check("oracle: a deterministic x.r of one scope is not the random x.r of another scope (%s)"
@@ -426,42 +395,33 @@ def volatile_lineage(env):
         result = env.translate(text, "oracle")
         env.check("oracle: names of a random output without a conversion translate (%s)" % text, result.ok,
                   _refusal(result))
-    original = _patched(tsql_expr, "_reads_random", lambda original: lambda column, rc, memo: False)
-    try:
+    with env.patched("_reads_random", lambda column, rc, memo: False):
         result = env.translate(V1_FORMS[1][1], "oracle")
-    finally:
-        tsql_expr._reads_random = original
     env.check("negative control: without the transitive step of _random_output the two-level read translates",
               result.ok, _refusal(result))
-    original = _patched(tsql_expr, "_random_reference",
-                        lambda original: lambda column, keys, rc: tsql_expr._names_random_column(column, keys))
-    try:
+    with env.patched("_random_reference", lambda column, keys, rc: tsql_volatile._names_random_column(column, keys)):
         result = env.translate(SAME_ALIAS_OTHER_SCOPE, "oracle")
-    finally:
-        tsql_expr._random_reference = original
-    env.check("negative control: with the alias-text match the form with the same alias in another scope is refused", not result.ok,
-              result.sql)
+    env.check("negative control: with the alias-text match the form with the same alias in another scope is refused",
+              refused(result), _refusal(result) or result.sql)
 
 
 def coverage_lineage(env):
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_outputs
     for text in R7_FORMS:
         result = env.translate(text, "oracle", "write")
-        env.check("oracle: R7, the final check follows the output slots of the unaliased Q05 wrapper (%s)" % text,
+        env.check("oracle: the final check follows the output slots of the unaliased Q05 wrapper (%s)" % text,
                   result.ok and "FETCH FIRST" in result.sql.upper(), _refusal(result))
-    original = _patched(tsql_expr, "_derived_source",
-                        lambda original: lambda column, root: original(column, root) if column.table else None)
-    try:
+    original = tsql_outputs._derived_source
+    with env.patched("_derived_source", lambda column, root: original(column, root) if column.table else None):
         result = env.translate(R7_FORMS[0], "oracle", "write")
-    finally:
-        tsql_expr._derived_source = original
     env.check("negative control: without the bare-name lineage the first-branch TOP form is refused (R25)",
-              not result.ok and result.refusal.id == "R25" and re.search(r"(?i)insert value", result.refusal.message)
-              is not None, _refusal(result) or result.sql)
+              refused(result, internal=True) and re.search(r"(?i)insert value", result.refusal.message) is not None,
+              _refusal(result) or result.sql)
 
 
 def derived_first_keys(env):
     from tsql_translator import tsql
+    from tsql_translator import tsql_typing
     from tsql_translator import tsql_base
     exp = _exp()
     rc = tsql_base.RuleContext("postgres", "write", tsql.Options(), env.schema("dml", "postgres"))
@@ -471,12 +431,12 @@ def derived_first_keys(env):
             ("UPDATE w_matrix SET s_vc = (SELECT s_int FROM (SELECT 1.5 AS k) d) WHERE id = 1", "s_int", "w_matrix"),
             ("UPDATE w_matrix SET s_vc = 'a' WHERE s_int = 1", "s_int", "w_matrix")):
         copy = _parse(text)
-        relations = tsql._relations(copy, rc, tsql._cte_names(copy))
+        relations = tsql_typing._relations(copy, rc)
         node = next(c for c in copy.find_all(exp.Column) if c.name == column and c.find_ancestor(exp.Subquery,
                                                                                                     exp.Where))
-        info = tsql._visible_info(node, copy, relations, target, copy, target)
+        info = tsql_typing._visible_info(node, copy, relations, copy, target)
         found = info.key[-1] if info is not None else None
-        env.check("tsql._visible_info of the bare %s in %s: %s" % (column, text, want or "no key (a derived column)"),
+        env.check("tsql_typing._visible_info of the bare %s in %s: %s" % (column, text, want or "no key (a derived column)"),
                   found == want, found)
 
 

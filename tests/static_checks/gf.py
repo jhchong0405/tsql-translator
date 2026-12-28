@@ -1,77 +1,50 @@
-"""Static checks of group GF (levers and tools) of.
-
-Its levers are the tools themselves; these checks prove that the tools measure what the round needs, with no engine:
+"""Static checks of the measurement tools: they measure what the conversion table needs. No engine:
 
 * ``edge_fixture``: the edge-value table ``w_edge`` and the PostgreSQL tables ``w_pg`` / ``w_rpbag`` of
-  ``tools/tsql_corpus_from_probe.py`` are in the extras SQL of the three engines and in the dml catalogue with the
-  SQL Server types, no text is '' and ``w_pg.name`` is an Odoo translated jsonb
-  column on PostgreSQL.
-* ``read_matrix_cells``: ``tools/tsql_read_cast_matrix.py`` has one cell id per cell, every (source type, target
-  type) pair of the census with CAST and TRY_CAST, every one-value shape for every column type, every edge row read
-  by a column cell, a SQL Server type probe for every cell but NEXT VALUE FOR, and T-SQL that parses.
-* ``allowlist_tool``: ``--allowlist`` with the generator rules: a family with a silent member is refused for its
-shape (also the family of a passing pair,
-  with the silent cell as evidence), a KNOWN cell that differs by more than a microsecond is silent, a measured pair
-  that only refuses is refused, a pair that the base does not certify is never admitted, an entry that no cell
-  measured is refused ("unmeasured"), the assignment of a pair whose SQL Server assignment differs from its CAST is
-  refused, and the file is written only through ``tsql_convert.allow_text`` (``load_allow`` reads it back).
-* ``write_matrix_v3``: the new cells of ``tools/tsql_write_matrix.py`` (CTE shadows, nested set operations, bit
-  pairs, text pairs, edge sources, PostgreSQL writes) have unique ids; a shadow CTE has the name of a catalogue table
-  and a decoy column of another type; the PostgreSQL target is a translated jsonb column; a sequence value is checked by
-  its value and both matrices reset the sequence counters; the corpus exporter writes one case per new cell; the shapes
-  that
-  ``check_tsql.py`` reads (SYNTAXES, PAIR_SYNTAXES) did not change.
+  ``tests/tsql_fixture/extras_source.py`` are in the extras SQL of the three engines and in the dml catalogue with the
+  SQL Server types, no text is '' and ``w_pg.name`` is an Odoo translated jsonb column on PostgreSQL.
+* ``read_matrix_cells``: ``tools/tsql_read_cast_matrix.py`` has one cell id per cell, every (source type, target type)
+  pair of the census with CAST and TRY_CAST, every one-value shape for every column type, every edge row read by a
+  column cell, a SQL Server type query for every cell but NEXT VALUE FOR, and T-SQL that parses.
+* ``allowlist_tool``: ``--allowlist`` with the generator rules: a family with a silent member is refused for its shape
+  (also the family of a passing pair, with the silent cell as evidence), a KNOWN cell that differs by more than a
+  microsecond is silent, a measured pair that only refuses is refused, a pair that the base does not certify is never
+  admitted, an entry that no cell measured is refused ("unmeasured"), the assignment of a pair whose SQL Server
+  assignment differs from its CAST is refused, and the file is written only through ``tsql_convert.allow_text``
+  (``load_allow`` reads it back).
+* ``write_matrix_v3``: the new cells of ``tools/tsql_write_matrix.py`` (CTE shadows, nested set operations, bit pairs,
+  text pairs, edge sources, PostgreSQL writes) have unique ids; a shadow CTE has the name of a catalogue table and a
+  decoy column of another type; the PostgreSQL target is a translated jsonb column; a sequence value is checked by its
+  value and both matrices reset the sequence counters; the corpus exporter writes one case per new cell; the shapes
+  that ``check_tsql.py`` reads (SYNTAXES, PAIR_SYNTAXES) did not change.
 * ``internal_gate``: Part A of ``check_tsql.py`` and the static gates of the matrices use one pattern of an internal
   refusal and find it in a coverage refusal and an internal error; a sample of every write-matrix syntax, pair group,
   new cell kind and read-matrix shape translates with no internal refusal on both targets.
-* ``clock_marks``: item H3: the 35 TRY_PARSE cases of a time-only text read as a date are marked as clock cases in
-  ``tools/tsql_dates_cases.json`` (``clock``, ``mssql_clock``) and in the dates corpus (``expect.mssql.clock_date``),
-  the case tool marks the same cases, and the engine harness compares such a reference with the date of its run and
-  every other value unchanged.
+* ``clock_marks``: the 35 TRY_PARSE cases of a time-only text read as a date are marked as clock cases in the case
+  tool (``clock``) and hold their date in the dates corpus (``expect.mssql.clock_date``), and the engine harness
+  compares such a reference with the date of its run and every other value unchanged.
 * ``perf_lanes``: ``tools/tsql_perf_lanes.py`` times every call statement of ``tsql._pipeline``, restores the
-  functions it patches
-  perf tools do.
-* ``measure_tools``: the finish fixes of the measurement (step 2): the type probe reads each SQL_VARIANT_PROPERTY
-  value as a typed value, the judge gets the rows of the cell SELECT itself, an assignment DIFF leaves a native or
-  later assign entry of the base, and two SQL Server errors with one message number are SAME.
+  functions that it patches, sorts the cases into the generated and the hand-written group, and takes the p95 by the
+  nearest rank.
+* ``measure_tools``: the type query reads each SQL_VARIANT_PROPERTY value as a typed value, the judge gets the rows of
+  the cell SELECT itself, an assignment DIFF leaves a native or later assign entry of the base, and two SQL Server
+  errors with one message number are SAME.
 """
 
 import ast
 import copy
-import importlib.util
 import json
 import re
-import sys
 import tempfile
 from pathlib import Path
 
-_TOOLS = {}
-
-
-def _tool(env, name):
-    module = _TOOLS.get(name)
-    if module is None:
-        path = env.tool_dir / "tools" / ("%s.py" % name)
-        spec = importlib.util.spec_from_file_location(name, str(path))
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault(name, module)
-        spec.loader.exec_module(module)
-        _TOOLS[name] = module
-    return module
-
-
-def _harness(env):
-    path = str(env.tool_dir / "tests")
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    import check_tsql_engines
-    return check_tsql_engines
+from .helpers import tool
 
 
 def edge_fixture(env):
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_schema
-    fixture = _tool(env, "tsql_corpus_from_probe")
+    fixture = tool("tsql_fixture.extras_source")
     columns = fixture.W_EDGE_COLUMNS
     keys = [c[0] for c in columns]
     tags = {k: [t for key, t, _ in fixture.W_EDGE_ROWS if key == k] for k in keys}
@@ -144,7 +117,7 @@ def read_matrix_cells(env):
     import sqlglot
     from tsql_translator import tsql_convert
     from tsql_translator import tsql_dialects
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     cells = reads.cells()
     ids = [c["id"] for c in cells]
     env.check("read-CAST matrix: one id per cell (%d cells)" % len(cells), len(ids) == len(set(ids)) and cells,
@@ -164,13 +137,13 @@ def read_matrix_cells(env):
     absent += [("seq", "seq", t) for t in reads.TARGET_TYPES if ("seq", "seq", t) not in shapes]
     env.check("read-CAST matrix: every one-value shape (%s) and NEXT VALUE FOR has a cell for every column type and "
               "target type" % ", ".join(reads.ONE_VALUE_SHAPES), not absent, absent[:6])
-    fixture = _tool(env, "tsql_corpus_from_probe")
+    fixture = tool("tsql_fixture.extras_source")
     read_rows = {(c["source"], c["tag"]) for c in cells if c["shape"] == "col"}
     unread = [(k, t) for k, t, _ in fixture.W_EDGE_ROWS if (k, t) not in read_rows and t != reads.VOLATILE_PARTNER]
     env.check("read-CAST matrix: every edge row of w_edge is read by a column cell (the row %s is the partner of the "
               "random pick of a volatile cell)" % reads.VOLATILE_PARTNER, not unread, unread[:6])
     probes = [c["id"] for c in cells if (c["type_probe"] is None) != (c["shape"] == "seq")]
-    env.check("read-CAST matrix: every cell but NEXT VALUE FOR has a SQL Server type probe of its source value",
+    env.check("read-CAST matrix: every cell but NEXT VALUE FOR has a SQL Server type query of its source value",
               not probes, probes[:4])
     sample = {}
     for c in cells:
@@ -184,7 +157,7 @@ def read_matrix_cells(env):
                 sqlglot.parse(text, read=tsql_dialects.TsqlX)
             except Exception as exc:
                 broken.append((c["id"], repr(exc)[:120]))
-    env.check("read-CAST matrix: the T-SQL and the type probe of a cell of each shape and form parse (%d cells)"
+    env.check("read-CAST matrix: the T-SQL and the type query of a cell of each shape and form parse (%d cells)"
               % len(sample), not broken, broken[:3])
     env.check("read-CAST matrix: the variant type of a SQL_VARIANT_PROPERTY row gives the type key text",
               [reads.variant_type(r) for r in (("numeric", "38", "4", "17"), ("datetime2", "27", "6", "8"),
@@ -208,7 +181,7 @@ def _row(cell_id, source_type, target_type, syntax, statuses, assign=None, rows=
 
 def allowlist_tool(env):
     from tsql_translator import tsql_convert as tc
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     family = tc.Conversion("decimal", "varchar", "postgres", tc.ANY, "cast", tc.RECIPE_NATIVE, failure="none",
                            evidence=("seed",))
     guard = tc.Conversion("int", "tinyint", "postgres", tc.ANY, "cast", "int_range_guard", bounds="tinyint",
@@ -271,15 +244,15 @@ def allowlist_tool(env):
 
 def write_matrix_v3(env):
     from tsql_translator import tsql_schema
-    matrix = _tool(env, "tsql_write_matrix")
+    matrix = tool("tsql_write_matrix")
     cells = matrix.cells()
     ids = [c["id"] for c in cells]
     env.check("write matrix: one id per cell (%d cells)" % len(cells), len(ids) == len(set(ids)),
               len(ids) - len(set(ids)))
     new = matrix.cte_cells()
     kinds = {c["syntax"] for c in new}
-    env.check("write matrix: the v3 cells have every shadow syntax, every set-operation syntax, the fixed CTE and PostgreSQL "
-              "writes and the fixed star (V5), two-sequence (V8) and deep (H2) writes",
+    env.check("write matrix: the cells have every shadow syntax, every set-operation syntax, the fixed CTE and "
+              "PostgreSQL writes and the fixed star, two-sequence and deep writes",
               set(matrix.SHADOW_SYNTAX) | set(matrix.TRIPLE_SYNTAX) | {"shadow", "pg", "star", "seq2", "deep"} <= kinds,
               sorted(kinds))
     docs = json.loads((env.corpus / "schema_fixture.json").read_text(encoding="utf-8"))["catalogues"]["dml"]
@@ -366,18 +339,18 @@ def _gate_sample(matrix, reads):
 def internal_gate(env):
     import check_tsql
     from tsql_translator import tsql
-    reads = _tool(env, "tsql_read_cast_matrix")
-    matrix = _tool(env, "tsql_write_matrix")
+    reads = tool("tsql_read_cast_matrix")
+    matrix = tool("tsql_write_matrix")
     env.check("internal gate: Part A of check_tsql.py and the static gates of the matrices use one pattern",
               (check_tsql.INTERNAL.pattern, check_tsql.INTERNAL.flags)
               == (reads.INTERNAL.pattern, reads.INTERNAL.flags),
               (check_tsql.INTERNAL.pattern, reads.INTERNAL.pattern))
     refusal = tsql.Refusal("R25", "This T-SQL construct is not supported by the translator: internal: an INSERT value "
-                                  "for column t_vc40 on the final tree (write coverage: the conversion point gave it no "
-                                  "decision)")
+                                  "for column t_vc40 on the final tree (the check of the written values: no conversion "
+                                  "was decided for it)")
     error = tsql.Refusal("R25", "This T-SQL construct is not supported by the translator: internal error KeyError")
-    plain = tsql.Refusal("R25", "This T-SQL construct is not supported by the translator: TOP .. PERCENT needs rule "
-                                "Q02")
+    plain = tsql.Refusal("R25", "This T-SQL construct is not supported by the translator: this TOP .. PERCENT has no "
+                                "translation")
 
     class Result:
         def __init__(self, refusal):
@@ -409,29 +382,18 @@ def env_context(env, target, mode):
 
 
 def clock_marks(env):
-    dates_tool = _tool(env, "tsql_dates_cases")
-    from tsql_translator import tsql_dates
-    generated = {c["id"] for c in dates_tool.parse_cases(tsql_dates) if c.get("clock")}
-    records = json.loads((env.tool_dir / "tools" / "tsql_dates_cases.json").read_text(encoding="utf-8"))["cases"]
-    marked = {r["id"]: r for r in records if r.get("clock")}
+    marked = {"dates/" + c["id"] for c in tool("tsql_dates_cases").parse_cases() if c.get("clock")}
     env.check("the case tool marks the 35 TRY_PARSE cases of a time-only text read as a date as clock cases",
-              len(generated) == 35 and set(marked) == generated, (len(generated), sorted(generated ^ set(marked))[:4]))
-    stale = [cid for cid, r in marked.items() if not re.match(r"^\d{4}-\d{2}-\d{2}$", r.get("mssql_clock") or "")
-             or r["mssql_clock"] not in json.dumps([r.get("mssql_result"), r.get("mssql_check")])]
-    env.check("every clock case records the SQL Server date of its reference (mssql_clock, in its rows)",
-              not stale, stale[:4])
+              len(marked) == 35, len(marked))
     corpus = json.loads((env.corpus / "dates.json").read_text(encoding="utf-8"))["cases"]
-    clocked = {c["id"]: c["expect"]["mssql"]["clock_date"] for c in corpus
-               if c["expect"]["mssql"].get("clock_date")}
-    want = {"dates/" + cid: r["mssql_clock"] for cid, r in marked.items()}
-    env.check("the dates corpus carries expect.mssql.clock_date on exactly these cases", clocked == want,
-              sorted(set(clocked) ^ set(want))[:4])
-    fixture = _tool(env, "tsql_corpus_from_probe")
-    import sqlglot
-    item = fixture.finish_items("dates", [dict(records[0], **{"mssql_clock": "2026-11-08"})], sqlglot)
-    env.check("the corpus tool writes mssql_clock as expect.mssql.clock_date",
-              item and item[0]["expect"]["mssql"].get("clock_date") == "2026-11-08")
-    engines = _harness(env)
+    clocked = {c["id"]: c["expect"]["mssql"] for c in corpus if c["expect"]["mssql"].get("clock_date")}
+    env.check("the dates corpus carries expect.mssql.clock_date on exactly these cases", set(clocked) == marked,
+              sorted(set(clocked) ^ marked)[:4])
+    stale = [cid for cid, ms in clocked.items() if not re.match(r"^\d{4}-\d{2}-\d{2}$", ms["clock_date"])
+             or ms["clock_date"] not in json.dumps([ms["rows"], ms["check_rows"]])]
+    env.check("every clock case records the SQL Server date of its reference (clock_date, in its rows)", not stale,
+              stale[:4])
+    engines = tool("check_tsql_engines")
     exp = {"columns": [], "rows": [], "row_count": 0, "affected": 1, "check_columns": ["id", "c0", "c1", "c2"],
            "check_rows": [["90", "2026-11-08", "2026-11-08 13:45:00", "13:45:00"]], "check_row_count": 1,
            "error": None, "truncated": False, "clock_date": "2026-11-08"}
@@ -458,7 +420,7 @@ def perf_lanes(env):
     import inspect
 
     from tsql_translator import tsql
-    perf = _tool(env, "tsql_perf_lanes")
+    perf = tool("tsql_perf_lanes")
     pipeline = env.function("tsql.py", "_pipeline")
     names = perf.steps_of(pipeline) if pipeline is not None else []
     functions = [n for n in names if inspect.isfunction(_resolve(tsql, n))
@@ -471,17 +433,20 @@ def perf_lanes(env):
     finally:
         restore()
     after = {n: _resolve(tsql, n) for n in functions}
-    hooks = ["walk", "type_tree", "tsql_expr.assign_conversion", "tsql_expr.final_write_check",
-             "tsql_expr.final_volatile_check", "tsql_expr.final_cast_check", "output_check",
-             "tsql_expr.emitted_volatile_check"]
-    env.check("perf lanes: the step table times every function that tsql._pipeline calls (%d), the G0 hooks too"
-              % len(functions), functions and not missing and all(h in patched for h in hooks),
-              (missing, [h for h in hooks if h not in patched]))
+    hooks = ["walk", "type_tree", "assign_conversion", "final_write_check", "final_volatile_check",
+             "final_cast_check", "output_check", "emitted_volatile_check"]
+    timed = {name.rsplit(".", 1)[-1] for name in patched}
+    env.check("perf lanes: the step table times every function that tsql._pipeline calls (%d), the final checks too"
+              % len(functions), functions and not missing and timed.issuperset(hooks),
+              (missing, sorted(set(hooks) - timed)))
     env.check("perf lanes: the tool puts back every function that it patches", before == after,
               [n for n in functions if before[n] is not after[n]])
-    env.check("perf lanes: the write and read matrix cases are generated, the others hand-written",
-              [perf.group_of(i) for i in ("dml/mx_upd_lit_int_all", "dml/rcm_cx_1", "dml/u15_update", "dml/class_x")]
-              == ["generated", "generated", "hand", "hand"])
+    env.check("perf lanes: the cases that a case tool writes are generated, the others hand-written",
+              [perf.group_of(i) for i in ("dml/mx_upd_lit_int_all", "dml/class_x", "dml/matrix_x", "dml/u15_update")]
+              == ["generated", "generated", "generated", "hand"])
+    ids = [c["id"] for c in json.loads((env.corpus / "dml.json").read_text(encoding="utf-8"))["cases"]]
+    unused = [prefix for prefix in perf.GENERATED if not any(i.startswith(prefix) for i in ids)]
+    env.check("perf lanes: every prefix of the generated group has a corpus case", not unused, unused)
     samples = [list(range(1, 101)), [5.0], list(range(1, 21)), [3.0, 1.0, 2.0]]
     env.check("perf lanes: the p95 is the nearest rank (as the perf report tools compute it)",
               [perf.pct(s, 95) for s in samples] == [_verdict_p95(s) for s in samples] == [96, 5.0, 20, 3.0],
@@ -513,11 +478,11 @@ def _resolve(module, name):
 
 def measure_tools(env):
     from tsql_translator import tsql_convert as tc
-    reads = _tool(env, "tsql_read_cast_matrix")
+    reads = tool("tsql_read_cast_matrix")
     probes = [c["type_probe"] for c in reads.cells() if c["type_probe"]]
     bare = [p for p in probes if p.count("SQL_VARIANT_PROPERTY(") != p.count("CAST(SQL_VARIANT_PROPERTY(")]
-    env.check("measure (step 2): the type probe of every cell reads each SQL_VARIANT_PROPERTY value as a typed value "
-              "(%d probes)" % len(probes), probes and not bare, bare[:2])
+    env.check("measure: the type query of every cell reads each SQL_VARIANT_PROPERTY value as a typed value "
+              "(%d queries)" % len(probes), probes and not bare, bare[:2])
 
     class Matrix:
         @staticmethod
@@ -527,7 +492,7 @@ def measure_tools(env):
             reads._rows({"ok": False, "error": "Msg 220"}, Matrix)["rows"])
     measure = env.function("tools/tsql_read_cast_matrix.py", "measure")
     calls = [ast.unparse(n.func) for n in ast.walk(measure) if isinstance(n, ast.Call)] if measure else []
-    env.check("measure (step 2): the judge gets the rows of the cell SELECT itself on SQL Server and on both targets",
+    env.check("measure: the judge gets the rows of the cell SELECT itself on SQL Server and on both targets",
               rows == ([["17"]], None) and calls.count("_rows") >= 2 and "matrix._result" not in calls,
               (rows, calls.count("_rows")))
 
@@ -543,7 +508,7 @@ def measure_tools(env):
     for engine in ("postgres", "oracle"):
         entry = tc.lookup("varchar(40)", "char(5)", engine, "write", "assign", table)
         got.append((entry.recipe, entry.mode) if entry is not None else None)
-    env.check("measure (step 2): an assignment DIFF leaves a native assign entry of the base and refuses the "
+    env.check("measure: an assignment DIFF leaves a native assign entry of the base and refuses the "
               "assignment without one", got == [(tc.RECIPE_NATIVE, "write"), (tc.RECIPE_REFUSE, "write")], got)
 
     class Engines:
@@ -563,7 +528,7 @@ def measure_tools(env):
                   "Msg 245: Conversion failed when converting the varchar value 'x' to data type int."):
         Engines.error = error
         statuses.append(reads.assign_cell(Engines, Matrix, None, cell, ref, "db")["status"])
-    env.check("measure (step 2): two SQL Server errors with one message number are SAME, two numbers DIFF",
+    env.check("measure: two SQL Server errors with one message number are SAME, two numbers DIFF",
               statuses == ["SAME", "DIFF"], statuses)
 
 

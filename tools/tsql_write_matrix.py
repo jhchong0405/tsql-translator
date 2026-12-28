@@ -7,53 +7,57 @@ usage: python tools/tsql_write_matrix.py --list
        python tools/tsql_write_matrix.py --report FILE [--base FILE] [--out FILE.md]
        python tools/tsql_write_matrix.py --corpus --measured FILE
 
-Every value that a write assigns to a column goes through one conversion point (``tsql_expr.write_values`` and
+Every value that a write assigns to a column goes through one conversion point (``tsql_assign.write_values`` and
 ``assign_conversion``). This tool proves it cell by cell. A cell is one write syntax (UPDATE SET, INSERT VALUES with
 one row and with two rows, INSERT .. SELECT, the same in parentheses, a UNION ALL of two SELECT branches, MERGE WHEN
 MATCHED UPDATE SET, MERGE WHEN NOT MATCHED INSERT VALUES, a column of a MERGE USING query and of a MERGE USING VALUES
 source), one source kind (a literal, a variable and a column of each type, GETDATE, SYSDATETIME, NEWID, DATEADD, a
 subquery, a CASE, a CAST) and one target column type (varchar(5), varchar(40), nvarchar(5), nvarchar(40), char(10),
 int, smallint, tinyint, bigint, decimal(10,3), money, float, bit, date, datetime, datetime2(6), uniqueidentifier) of
-the table ``w_matrix`` of the dml fixture (``tsql_corpus_from_probe._w_matrix``; synthetic data, no real data).
+the table ``w_matrix`` of the dml fixture (``tests/tsql_fixture/extras_source.py``; synthetic data, no real data).
 
- adds: the syntaxes of a * in the written row
-(ins_select_star, ins_select_tstar, ins_star_derived, ins_union_star, ins_cte_star, ins_wide_star), of a CTE
-source, UPDATE .. FROM .. JOIN, UPDATE through a CTE and MERGE WHEN NOT MATCHED BY SOURCE, each with the sources
-of STAR_SOURCES; the sources of ISNULL and LAG with a smallint value into tinyint, of a random value (rand,
-rand_row) and of 40-term arithmetic (chain_int_40, chain_dec_40), each with the cells of ONLY; and the pair
-syntaxes (PAIR_SYNTAXES) that write two values of one column into ``w_bag`` (the target columns, no key: the check
-shows the row count) or by MERGE USING VALUES: rows and UNION ALL branches of two types in both orders, and
-UNION, INTERSECT, EXCEPT, DISTINCT and TOP .. ORDER BY of two values that are distinct before and equal after the
-conversion, or that sort differently as texts. A pair cell is one corpus case (its check rows are not composed).
-That stage adds: TOP .. ORDER BY of a value that the write does not convert, a random value in the first
-of four VALUES rows of NEXT VALUE FOR into ``w_bag``
-lower scale (dec38_scale, dec38_int in the merging pair syntaxes; dec38_round, dec32_round in the rows and UNION ALL:
-K1 / 3b), the ORDER BY names that Q09 must keep on Oracle (ins_top_label_key, ins_top_label_expr, ins_top_label_swap,
-ins_top_collist with the label pairs), a random value next to random values that a NULL fold drops (upd_fold:
-K3), NULLs into smallint and date next to a converted value in the forms of the C1 boundary (the null pair syntaxes:
-K4), NEXT VALUE FOR into
-narrower int and text columns (seq: 3c) and the long text chains (chain_text_80, csv_40).
+Some syntaxes and sources have a part of the cells only (ONLY, ONLY_SOURCES). The syntaxes of a * in the written row
+(ins_select_star, ins_select_tstar, ins_star_derived, ins_union_star, ins_cte_star, ins_wide_star), of a CTE source,
+UPDATE .. FROM .. JOIN, UPDATE through a CTE, MERGE WHEN NOT MATCHED BY SOURCE and TOP .. ORDER BY of a value that the
+write does not convert take the sources of STAR_SOURCES. ISNULL and LAG with a smallint value into tinyint, a random
+value (rand, rand_row), arithmetic of 40 terms (chain_int_40, chain_dec_40), long text chains (chain_text_80, csv_40)
+and NEXT VALUE FOR into narrower int and text columns (seq) are sources with a list of syntaxes and target columns. A
+random value has two syntaxes more: it stands in the first of four VALUES rows of NEXT VALUE FOR into ``w_bag``
+(ins_rows_seq), or next to random values that a NULL fold drops (upd_fold).
 
- adds, with the edge-value fixture
-``w_edge`` / ``w_pg`` of ``tools/tsql_corpus_from_probe.py``: the edge sources of EDGE_SOURCES (the texts that
-overflow an int type: Q4; the money bounds: Q5; 'NaN', 'Infinity', '1e5' and their controls: Q6; the uniqueidentifier
-texts that SQL Server rejects: Q7; a float of 1.0005 into decimal and money; 1.0 / NEXT VALUE FOR: Q2; a random row
-of two datetime or datetime2 rows, checked by membership), each with the cells of ONLY; the pairs of a bit next
-to each number type and of texts that are equal only without case and trailing blanks (their check is
-``UPPER(RTRIM(..))``, flag ci), and the pair of a decimal(38,20) next to NEXT VALUE FOR (PAIR_ONLY); the
-syntaxes of a CTE that has the name of a catalogue table or whose column has the name of another column; the nested
-and mixed set operations of three values (TRIPLE_SYNTAXES x TRIPLES); and the PostgreSQL writes of a translated
-jsonb name under DISTINCT, UNION, INTERSECT, EXCEPT, GROUP BY and TOP .. ORDER BY (PG_WRITES); and the fixed writes
-of EXTRA_WRITES: a * over VALUES with a bracketed mixed-case column list (star), two NEXT VALUE FOR of one sequence
-in one row (seq2: V8, SQL Server gives both the same value) and a 1,000-row VALUES and a 1,000-branch UNION ALL (deep:
-H2) derived table, LEFT, RIGHT and REVERSE under DISTINCT, GROUP BY and = with case-insensitive ties (ci), GREATEST
-/ LEAST with a NULL argument (greatest: X30), a * or v.* over VALUES with a bracketed column list from one or two
-sources (star) and NEXT VALUE FOR in a UNION and in the VALUES rows of a derived table (seqplace: SQL Server Msg
-11721 and 11719, which GC's refusals assume). A sequence value (flag seq) is compared by its value, not as set or NULL:
-the sequence counters go back to their start before each cell that names NEXT VALUE FOR. ``--internal`` translates every
-cell in-process on both targets with no engine (the internal-refusal gate: a refusal with "internal:" or
-"internal error" fails, and so does a translation that names a random value or a sequence more often than the T-SQL;
-``tools/tsql_read_cast_matrix.py`` ``static_run``).
+The pair syntaxes (PAIR_SYNTAXES) write two values of one column into ``w_bag`` (the target columns, no key: the check
+shows the row count) or by MERGE USING VALUES: rows and UNION ALL branches of two types in both orders, and UNION,
+INTERSECT, EXCEPT, DISTINCT and TOP .. ORDER BY of two values that are distinct before and equal after the
+conversion, or that sort differently as texts. A pair cell is one corpus case (its check rows are not composed). The
+pairs are also: two decimals whose common type has a lower scale (dec38_scale, dec38_int in the merging pair syntaxes;
+dec38_round, dec32_round in the rows and UNION ALL), the ORDER BY names that rule Q09 must keep on Oracle
+(ins_top_label_key, ins_top_label_expr, ins_top_label_swap, ins_top_collist with the label pairs), NULLs into smallint
+and date next to a converted value (the null pair syntaxes), a bit next to each number type, texts that are equal only
+without case and trailing blanks (their check is ``UPPER(RTRIM(..))``, flag ci), and a decimal(38,20) next to NEXT
+VALUE FOR (PAIR_ONLY).
+
+The edge-value fixture is ``w_edge`` / ``w_pg`` of ``tests/tsql_fixture/extras_source.py``. The edge sources (EDGE_SOURCES,
+each with the cells of ONLY) are the texts that overflow an int type, the money bounds, 'NaN', 'Infinity', '1e5' and
+their controls, the uniqueidentifier texts that SQL Server rejects, a float of 1.0005 into decimal and money, 1.0 /
+NEXT VALUE FOR, and a random row of two datetime or datetime2 rows (checked by membership).
+
+The other cells: the syntaxes of a CTE that has the name of a catalogue table or whose column has the name of another
+column (SHADOW_SYNTAXES, SHADOW_WRITES); the nested and mixed set operations of three values (TRIPLE_SYNTAXES x
+TRIPLES); the PostgreSQL writes of a translated jsonb name under DISTINCT, UNION, INTERSECT, EXCEPT, GROUP BY and TOP
+.. ORDER BY (PG_WRITES); INSERT and MERGE into a CTE that has the name of a table (CTE_WRITES); and the fixed writes of
+EXTRA_WRITES: a * or v.* over VALUES with a bracketed column list from one or two sources (star), two NEXT VALUE FOR of
+one sequence in one row (seq2: SQL Server gives both the same value), VALUES of 1,000 rows and UNION ALL of 1,000
+branches (deep), LEFT, RIGHT and REVERSE under DISTINCT, GROUP BY and = with case-insensitive ties (ci), char(n)
+values in a CASE, a set operation and a write (char), GREATEST / LEAST with a NULL argument (greatest), NEXT VALUE FOR
+in a set operation, a subquery, a derived table and a MERGE (seqplace: SQL Server rejects some of them, for example a
+UNION with Msg 11721 and the VALUES rows of a derived table with Msg 11719) and single conversions of a text, a date
+and a float (review).
+
+A sequence value (flag seq) is compared by its value, not as set or NULL: the sequence counters go back to their start
+before each cell that names NEXT VALUE FOR. ``--internal`` translates every cell in-process on both targets with no
+engine (the internal-refusal gate: a refusal with "internal:" or "internal error" fails, and so does a translation
+that names a random value or a sequence more often than the T-SQL; ``static_run`` of
+``tools/tsql_read_cast_matrix.py``).
 
 ``--measure`` runs each cell on SQL Server 2022 (the reference) and on Oracle XE 18c and PostgreSQL 16 with the
 translation of ``--code`` (a checkout of this repository; default this one; the catalogue is always the one of this
@@ -63,22 +67,24 @@ equal under the strict compare of the harness, ``tsql_engine.compare(.., strict=
 digits, the decimal scale, the case of a uniqueidentifier text, a date not equal to a datetime at midnight; or both
 raise an error of one class), KNOWN (a declared difference within its bound, ``known_within``: fixture-date on
 Oracle, less than one second and no fraction on the target; pg_precision with W09 on PostgreSQL, at most one
-microsecond), REFUSED_OK (SQL Server raises an error, the target refuses), REFUSED (the
-target refuses a write that SQL Server runs: friction, safe), LOUD (the target raises an error where SQL Server
-runs), ERR_CLASS (two errors of no common class) or SILENT (the target writes other values, or writes where SQL Server
-raises an error). A cell whose value or check needs the date and time texts of the dates group is marked
-``dates``: it passes only after that group merges. ``--report`` prints the matrix per syntax and target type
-(the worst cell) and the failing cells; with ``--base`` it compares two measurements (an earlier measurement against the head).
+microsecond; empty_vs_null with W01 on Oracle, which stores '' as NULL), REFUSED_OK (SQL Server raises an error, the
+target refuses), REFUSED (the target refuses a write that SQL Server runs: friction, safe), LOUD (the target raises an
+error where SQL Server runs), ERR_CLASS (two errors of no common class) or SILENT (the target writes other values, or
+writes where SQL Server raises an error). A cell whose value or check needs the SQL Server text or the conversions of
+a date or a time, or a money literal, is marked ``dates`` (``needs_of``). ``--report`` prints the number of failing
+cells per syntax and target type (the ``dates`` cells in brackets) and the failing cells; with ``--base`` it compares
+the measurement with an earlier one.
 
 ``--corpus`` writes the cells of ``--measured`` (a head measurement) into ``tests/tsql_corpus/dml.json`` (ids
-``dml/mx_<syntax>_<source>_<target>``, after the other dml cases; the earlier mx_ cases are replaced) with the
+``dml/mx_<syntax>_<source>_<target>``, in the place of the earlier mx_ cases) with the
 SQL Server reference of the measurement and the head result as the expectation: equal rows, or the refusal that the
-head gives. The dates cells get ``skip`` (needs D3 / D4 of group dates) until that group is in. Run it with
-the probe venv (sqlglot 30.23.0, pymssql, psycopg, oracledb). It prints no password.
+head gives. A ``dates`` cell that fails gets ``skip`` with its reason (``NEEDS``).
+
+``--measure`` needs the three engines and ``pip install -e ".[engines]"`` (docs/testing.md); the other commands need
+``pip install -e .`` only. The tool prints no password.
 """
 import argparse
 import collections
-import importlib.util
 import json
 import os
 import re
@@ -87,18 +93,11 @@ import time
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(TOOL_DIR / folder) for folder in ("tools", "tests") if str(TOOL_DIR / folder) not in sys.path]
 
+import corpus_cases as library  # noqa: E402
+from tsql_fixture import extras_source as FIXTURE  # noqa: E402
 
-def _fixture_tool():
-    spec = importlib.util.spec_from_file_location("tsql_corpus_from_probe",
-                                                  str(TOOL_DIR / "tools" / "tsql_corpus_from_probe.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-FIXTURE = _fixture_tool()
-CORPUS = TOOL_DIR / "tests" / "tsql_corpus" / "dml.json"
 ENGINE_TARGETS = ("oracle", "postgres")
 PREFIX = "dml/mx_"
 UID = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
@@ -751,7 +750,8 @@ def cte_cells():
 
 
 def needs_of(family, flags, target, target_family):
-    """The group whose rules a cell needs ("dates": D3 / D4 and the P3 conversions; "expr"), or None."""
+    """What the value or the check of a cell needs, a key of ``NEEDS`` ("dates": the text or the conversions of a date
+    or a time; "expr": a money literal as money), or None."""
     if family == "time" or (family == "date" and target_family == "text") or (
             "seven_digits" in flags and target_family == "date") or ("ticks" in flags and target == "dt2"):
         return "dates"
@@ -868,7 +868,7 @@ def known_within(ref_rows, got_rows, ordered, limit, whole_target):
 
 def empty_within(ref_rows, got_rows, ordered):
     """True when two row lists differ only where SQL Server gives '' and the target gives NULL (the empty_vs_null class
-    of the corpus judge: Oracle stores '' as NULL, spec W01)."""
+    of the corpus judge: Oracle stores '' as NULL, warning W01)."""
     if ref_rows is None or got_rows is None or len(ref_rows) != len(got_rows):
         return False
 
@@ -895,11 +895,11 @@ def judge(ref, got, refusal, eng, engines, ordered, target, fixture_date=False, 
     strict=True)``: floats at 17 significant digits, the decimal scale, the case of a uniqueidentifier text, a date
     is not a datetime at midnight). KNOWN: the declared differences, each within its bound (``known_within``):
     fixture-date (the Oracle DATE of a datetime column has no fraction: less than one second, the target value with
-    no fraction) and pg_precision (PostgreSQL keeps 6 fraction digits, the translation shows W09, spec L01: at most
-    one microsecond); empty_vs_null; a wider difference is SILENT. The classes of two errors are the classes of
-    the engine texts (``engine_error``: an error of the check query keeps its mark in the detail only). Two errors
-    pass only in one stage: an error of the statement on SQL
-    Server against an error of the check query on the target is SILENT (the target wrote the row: LAG(1,
+    no fraction), pg_precision (PostgreSQL keeps 6 fraction digits, the translation shows W09: at most one
+    microsecond) and empty_vs_null (``empty_within``); a wider difference is SILENT. The classes of two errors are the
+    classes of the engine texts (``engine_error``: an error of the check query keeps its mark in the detail only).
+    Two errors pass only in one stage: an error of the statement on SQL Server
+    against an error of the check query on the target is SILENT (the target wrote the row: LAG(1,
     9223372036854775807E0, 7) raised Msg 8115 in the INSERT, PostgreSQL stored 7 and its check raised an overflow),
     the other way LOUD."""
     if refusal is not None:
@@ -1022,17 +1022,27 @@ def worst(row):
     return max((row["targets"][t]["status"] for t in ENGINE_TARGETS), key=ORDER.index)
 
 
+def status_table(head, base):
+    counts = collections.Counter(worst(r) for r in head.values())
+    base_counts = collections.Counter(worst(r) for r in base.values()) if base else {}
+    lines = ["| Status | Head |" + (" Base |" if base else ""), "|---|---|" + ("---|" if base else "")]
+    for status in ORDER:
+        lines.append("| %s | %d |%s" % (status, counts.get(status, 0),
+                                         " %d |" % base_counts.get(status, 0) if base else ""))
+    return lines
+
+
+def moves_table(head, base):
+    moves = collections.Counter((worst(base[c]), worst(r)) for c, r in head.items() if c in base)
+    return ["- %s -> %s: %d" % (before, after, n) for (before, after), n in sorted(
+        moves.items(), key=lambda move: tuple(map(ORDER.index, move[0])))]
+
+
 def report(args):
     head = load(args.report)
     base = load(args.base) if args.base else None
     lines = ["# Write-conversion matrix", "", "Cells: %d. Worst status of the two targets per cell." % len(head), ""]
-    counts = collections.Counter(worst(r) for r in head.values())
-    lines.append("| Status | Head |" + (" Base |" if base else ""))
-    lines.append("|---|---|" + ("---|" if base else ""))
-    bcounts = collections.Counter(worst(r) for r in base.values()) if base else {}
-    for status in ORDER:
-        lines.append("| %s | %d |%s" % (status, counts.get(status, 0), (" %d |" % bcounts.get(status, 0)) if base
-                                         else ""))
+    lines += status_table(head, base)
     lines += ["", "## Failing cells per syntax and target type (head; dates cells in brackets)", ""]
     keys = [t[0] for t in TARGETS]
     lines.append("| syntax | " + " | ".join(keys) + " |")
@@ -1052,13 +1062,7 @@ def report(args):
                                 for t in ENGINE_TARGETS if row["targets"][t]["status"] in FAILING)
             lines.append("- %s%s: %s" % (cell_id, " [dates]" if row["dates"] else "", details[:300]))
     if base:
-        lines += ["", "## Against the base", ""]
-        moves = collections.Counter()
-        for cell_id, row in head.items():
-            if cell_id in base:
-                moves[(worst(base[cell_id]), worst(row))] += 1
-        for (a, b), n in sorted(moves.items(), key=lambda kv: (ORDER.index(kv[0][0]), ORDER.index(kv[0][1]))):
-            lines.append("- %s -> %s: %d" % (a, b, n))
+        lines += ["", "## Against the base", ""] + moves_table(head, base)
         worse = [c for c, r in head.items() if c in base and ORDER.index(worst(r)) > ORDER.index(worst(base[c]))
                  and worst(r) in FAILING]
         lines.append("")
@@ -1198,14 +1202,8 @@ def _pair_cases(rows):
 
 def corpus(args):
     cases = corpus_cases(load(args.measured))
-    with open(CORPUS, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    kept = [c for c in doc["cases"] if not c["id"].startswith(PREFIX)]
-    doc["cases"] = kept + cases
-    with open(CORPUS, "w", encoding="utf-8") as handle:
-        json.dump(doc, handle, ensure_ascii=False, indent=1)
-        handle.write("\n")
-    print("dml.json: %d cases kept, %d matrix cases written" % (len(kept), len(cases)))
+    library.replace_cases("dml", library.OWNERS["write matrix"], cases)
+    print("dml.json: %d matrix cases written" % len(cases))
     return 0
 
 

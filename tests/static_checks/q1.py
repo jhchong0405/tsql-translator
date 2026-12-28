@@ -1,59 +1,60 @@
-"""Static checks of group q1. No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle
-XE 18c and PostgreSQL 16).
+"""Static checks of the datetimeoffset forms that are refused: results, reads, texts and set operations whose offset a
+target does not keep. No engine: the engine proof is the corpus cases (measured on SQL Server 2022, Oracle XE 18c and
+PostgreSQL 16).
 
-* ``dto_result_refused`` (rule 1, both targets): a COALESCE, ISNULL, CASE, IIF, CHOOSE or NULLIF whose result type is
-  datetimeoffset is R25 in every context when one of its results is a text, a value of another date or time type or
-  a nested result function (``tsql_dates.d22_result``). SQL Server converts each result to the datetimeoffset type
-  and scale of the result (measured: DATEPART(millisecond, COALESCE(CASE WHEN 1 = 0 THEN CAST(NULL AS datetime2(1))
-  ELSE CAST(NULL AS datetimeoffset(0)) END, '2024-01-01 00:00:00.1 +00:00')) is 100, both targets gave 0;
-  DATEPART(hour, COALESCE(CAST(NULL AS datetime2(0)), CAST(NULL AS datetimeoffset(0)), '2024-01-01 01:00:00
+* ``dto_result_refused`` (both targets): a COALESCE, ISNULL, CASE, IIF, CHOOSE or NULLIF whose result type is
+  datetimeoffset is R25 in every context when one of its results is a text, a value of another date or time type or a
+  nested result function (``tsql_date_offsets.d22_result``). SQL Server converts each result to the datetimeoffset
+  type and scale of the result (measured: DATEPART(millisecond, COALESCE(CASE WHEN 1 = 0 THEN CAST(NULL AS
+  datetime2(1)) ELSE CAST(NULL AS datetimeoffset(0)) END, '2024-01-01 00:00:00.1 +00:00')) is 100, both targets gave
+  0; DATEPART(hour, COALESCE(CAST(NULL AS datetime2(0)), CAST(NULL AS datetimeoffset(0)), '2024-01-01 01:00:00
   +08:00')) is 1, PostgreSQL gave 17). Results of NULL or of datetimeoffset values (a CAST, MIN, MAX, a subquery)
   stay, and so does a text in the second argument of NULLIF (compared, not a result). ISNULL converts its second
   argument to the type of the first (the conversion table casts it before the rule runs), so ISNULL of a
   datetimeoffset value and a nested datetimeoffset CASE stays (measured: PASS on Oracle).
-* ``dto_read_refused`` (rule 2, PostgreSQL): a D rule reads the local date and time of a datetimeoffset value only
-  from its wall form; a DateSql that holds the value itself is R42 unless the rule reads the instant (DATEDIFF,
-  DATEPART of the second or a fraction, AT TIME ZONE) (``tsql_dates.final_dto_read_check``). So a value of COALESCE,
-  ISNULL, CASE, IIF, CHOOSE, NULLIF, MIN, MAX, a window, a derived column or a VALUES column cannot reach DATEPART,
-  DATENAME, YEAR, MONTH, DAY, EOMONTH, FORMAT or TODATETIMEOFFSET (measured: DATEPART(hour,
-  COALESCE(CAST(NULL AS datetimeoffset(0)), CAST('2024-01-01 01:00:00 +08:00' AS datetimeoffset(0)))) is 1,
-  PostgreSQL gave 17 in the UTC session). EOMONTH and TODATETIMEOFFSET of a CAST value read its wall (EOMONTH of
-  '2024-01-01 01:00:00.1234567 +08:00' is 2024-01-31; the timestamptz gave 2023-12-31). Oracle keeps the offset:
-  the same forms translate there.
-* ``dto_text_refused`` (rule 3, both targets): a datetimeoffset that a derived table, a CTE or a scalar subquery
-  shows as the SQL Server text is that text on PostgreSQL too (``_shown`` marks it), and the shown-text check runs on
-  both targets and also checks a scalar subquery (``tsql_dates.final_dto_text_check``): a read, a comparison, MAX
-  and GROUP BY of it are R25; the output, IS NULL and COUNT stay (measured: DATEPART(hour, c.x) of a CTE
-  datetimeoffset is 1 on SQL Server, PostgreSQL raised "function pg_catalog.extract(unknown, text) does not exist";
-  DATEPART(hour, (SELECT CAST(.. AS datetimeoffset(7)))) raised ORA-01843). A datetimeoffset of a VALUES table in an
-  output column is R42 on PostgreSQL as on Oracle (PostgreSQL showed 2023-12-31 17:00:00.123456+00:00 for
-  '2024-01-01 01:00:00.123456 +08:00').
-* ``dto_style127`` (rule 4, both targets): CONVERT(.., datetimeoffset, 127) is the UTC time and Z, the fraction of
-  the scale or none when it is zero (measured on SQL Server 2022: '2024-01-01 01:00:00.120 +08:00' of
-  datetimeoffset(3) is 2023-12-31T17:00:00.120Z, '2024-01-01 01:00:00 +00:00' of datetimeoffset(7)
-  2024-01-01T01:00:00Z; both targets gave the local time and the offset). Oracle reads SYS_EXTRACT_UTC, PostgreSQL
-  the instant AT TIME ZONE 'UTC' (a read of the instant, so a COALESCE value translates); style 126 keeps the offset.
-* ``dto_datetrunc_refused`` (rule 5, both targets): DATETRUNC of a datetimeoffset value is R25 (``d12_datetrunc``;
-  measured: SQL Server truncates the local time and keeps the offset, DATETRUNC(day, '2024-03-01 01:30:20.123
-  +08:00') is 2024-03-01 00:00:00 +08:00; Oracle gave the day 8 hours later, PostgreSQL 16 hours earlier). The
-  form of the refusal text (DATETRUNC of the datetime2 value, then TODATETIMEOFFSET) translates.
-* ``dto_tzoffset_text`` (rule 6, both targets): SQL Server reads the text of DATEPART(tzoffset, ..) as datetimeoffset
+* ``dto_read_refused`` (PostgreSQL): a D rule reads the local date and time of a datetimeoffset value only from its
+  wall form; a DateSql that holds the value itself is R42 unless the rule reads the instant (DATEDIFF, DATEPART of the
+  second or a fraction, AT TIME ZONE) (``tsql_date_offsets.final_dto_read_check``). So a value of COALESCE, ISNULL,
+  CASE, IIF, CHOOSE, NULLIF, MIN, MAX, a window, a derived column or a VALUES column cannot reach DATEPART, DATENAME,
+  YEAR, MONTH, DAY, EOMONTH, FORMAT or TODATETIMEOFFSET (measured: DATEPART(hour, COALESCE(CAST(NULL AS
+  datetimeoffset(0)), CAST('2024-01-01 01:00:00 +08:00' AS datetimeoffset(0)))) is 1, PostgreSQL gave 17 in the UTC
+  session). EOMONTH and TODATETIMEOFFSET of a CAST value read its wall (EOMONTH of '2024-01-01 01:00:00.1234567
+  +08:00' is 2024-01-31; the timestamptz gave 2023-12-31). Oracle keeps the offset: the same forms translate there.
+* ``dto_text_refused`` (both targets): a datetimeoffset that a derived table, a CTE or a scalar subquery shows as the
+  SQL Server text is that text on PostgreSQL too (``_shown`` marks it), and the shown-text check runs on both targets
+  and also checks a scalar subquery (``tsql_date_offsets.final_dto_text_check``): a read, a comparison, MAX and GROUP
+  BY of it are R25; the output, IS NULL and COUNT stay (measured: DATEPART(hour, c.x) of a CTE datetimeoffset is 1 on
+  SQL Server, PostgreSQL raised "function pg_catalog.extract(unknown, text) does not exist"; DATEPART(hour, (SELECT
+  CAST(.. AS datetimeoffset(7)))) raised ORA-01843). A datetimeoffset of a VALUES table in an output column is R42 on
+  PostgreSQL as on Oracle (PostgreSQL showed 2023-12-31 17:00:00.123456+00:00 for '2024-01-01 01:00:00.123456
+  +08:00').
+* ``dto_style127`` (both targets): CONVERT(.., datetimeoffset, 127) is the UTC time and Z, the fraction of the scale
+  or none when it is zero (measured on SQL Server 2022: '2024-01-01 01:00:00.120 +08:00' of datetimeoffset(3) is
+  2023-12-31T17:00:00.120Z, '2024-01-01 01:00:00 +00:00' of datetimeoffset(7) 2024-01-01T01:00:00Z; both targets gave
+  the local time and the offset). Oracle reads SYS_EXTRACT_UTC, PostgreSQL the instant AT TIME ZONE 'UTC' (a read of
+  the instant, so a COALESCE value translates); style 126 keeps the offset.
+* ``dto_datetrunc_refused`` (both targets): DATETRUNC of a datetimeoffset value is R25 (``d12_datetrunc``; measured:
+  SQL Server truncates the local time and keeps the offset, DATETRUNC(day, '2024-03-01 01:30:20.123 +08:00') is
+  2024-03-01 00:00:00 +08:00; Oracle gave the day 8 hours later, PostgreSQL 16 hours earlier). The form of the refusal
+  text (DATETRUNC of the datetime2 value, then TODATETIMEOFFSET) translates.
+* ``dto_tzoffset_text`` (both targets): SQL Server reads the text of DATEPART(tzoffset, ..) as datetimeoffset
   (measured: '2024-01-01 01:00:00 +08:00' is 480, '.. -05:30' -330, no offset or Z 0, '+15:00' Msg 241); L01 read it
   as datetime2 and both targets gave 0. L01 now reads it with ``_dto_literal`` (``_literal_context``).
-* ``text_datepart_refused`` (rule 7, both targets): DATEPART, DATENAME, YEAR, MONTH, DAY, DATEDIFF, EOMONTH and
-  DATETRUNC of a text value that is not a literal are R25 (``_text_read``; measured: DATEPART(hour, ISNULL(CAST(NULL
-  AS varchar(40)), CAST(..
-  +08:00 AS datetimeoffset(7)))) is 1, PostgreSQL raised "function pg_catalog.extract(unknown, character varying)
-  does not exist", Oracle ORA-01843; DATEPART(tzoffset, d.s) of a derived text is 480, both targets gave 0). A
-  literal and the text of a varchar variable stay.
-* ``dto_set_query_refused``: the shown text reaches a read through every SELECT branch of a
-  value query (a set operation as the body of a scalar subquery or of IN and ANY, the bare query of SOME and ALL),
-  so the read is refused as for a plain scalar subquery (``_query_items``; measured: CONVERT(varchar(40), (SELECT ..
-  +08:00 UNION ALL SELECT NULL WHERE 1=0), 127) is 2023-12-31T17:00:00Z, both targets raised).
-* ``dto_set_mix_refused``: a set column with the shown datetimeoffset text in one branch and
-  a date, datetime2 or typed NULL value in another is R25 (``_shown_mix``; measured: SQL Server converts the other
-  value to datetimeoffset, Oracle raised ORA-01790, PostgreSQL "UNION types text and timestamp .. cannot be matched").
+* ``text_datepart_refused`` (both targets): DATEPART, DATENAME, YEAR, MONTH, DAY, DATEDIFF, EOMONTH and DATETRUNC of a
+  text value that is not a literal are R25 (``_text_read``; measured: DATEPART(hour, ISNULL(CAST(NULL AS varchar(40)),
+  CAST(.. +08:00 AS datetimeoffset(7)))) is 1, PostgreSQL raised "function pg_catalog.extract(unknown, character
+  varying) does not exist", Oracle ORA-01843; DATEPART(tzoffset, d.s) of a derived text is 480, both targets gave 0).
+  A literal and the text of a varchar variable stay.
+* ``dto_set_query_refused``: the shown text reaches a read through every SELECT branch of a value query (a set
+  operation as the body of a scalar subquery or of IN and ANY, the bare query of SOME and ALL), so the read is refused
+  as for a plain scalar subquery (``_query_items``; measured: CONVERT(varchar(40), (SELECT .. +08:00 UNION ALL SELECT
+  NULL WHERE 1=0), 127) is 2023-12-31T17:00:00Z, both targets raised).
+* ``dto_set_mix_refused``: a set column with the shown datetimeoffset text in one branch and a date, datetime2 or
+  typed NULL value in another is R25 (``_shown_mix``; measured: SQL Server converts the other value to datetimeoffset,
+  Oracle raised ORA-01790, PostgreSQL "UNION types text and timestamp .. cannot be matched").
 """
+
+from .helpers import refused
 
 DTO0 = "CAST(NULL AS datetimeoffset(0))"
 DTO7 = "CAST('2024-01-01 01:00:00.1234567 +08:00' AS datetimeoffset(7))"
@@ -359,20 +360,19 @@ def dto_set_query_refused(env):
     the form with the NULL branch first gave '2024-01-01 01:00:00+08:00' for '2024-01-01 01:00:00 +08:00' (SILENT).
     Some forms meet an earlier owner first (R42 of PostgreSQL, the R25 of an unknown type in an implicit edge); each
     is refused. A ``*`` that the lineage cannot follow is R25 too. EXISTS stays. The
-    output and IS NOT NULL of a scalar subquery with a set-operation body are R25 of ``tsql_query.value_queries``."""
+    output and IS NOT NULL of a scalar subquery with a set-operation body are R25 of ``tsql_windows.value_queries``."""
     texts = [read.format(q=body) for body in SET_BODIES for read in SET_READS] + list(SET_PLAIN)
     for text in texts:
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s is refused (the shown text through a set operation or a quantified query)"
-                      % (target, text), not result.ok and result.refusal.id in ("R25", "R42"),
+                      % (target, text), refused(result) or refused(result, rule="R42"),
                       result.refusal or " ".join((result.sql or "").split())[-300:])
     for text in SET_STAR:
         for target in env.targets:
             result = env.translate(text, target)
             env.check("%s: %s is R25 (a * that the lineage cannot follow)" % (target, text),
-                      not result.ok and result.refusal.id == "R25",
-                      result.refusal or " ".join((result.sql or "").split())[-300:])
+                      refused(result), result.refusal or " ".join((result.sql or "").split())[-300:])
     for text in [kept.format(q=SET_BODIES[0]) for kept in SET_KEPT]:
         for target in env.targets:
             result = env.translate(text, target)
@@ -405,7 +405,7 @@ MIX_KEPT = (
 def dto_set_mix_refused(env):
     """A set operation whose column holds the
     shown text of a datetimeoffset in one branch and a date, datetime2 or typed NULL value in another is R25
-    (``tsql_dates._shown_mix``). Measured on SQL Server 2022: SELECT CAST('2024-01-01 01:00:00 +08:00' AS
+    (``tsql_date_offsets._shown_mix``). Measured on SQL Server 2022: SELECT CAST('2024-01-01 01:00:00 +08:00' AS
     datetimeoffset(0)) AS v UNION ALL SELECT CAST('2020-01-01' AS datetime2(0)) gives 2024-01-01 01:00:00 +08:00 and
     2020-01-01 00:00:00 +00:00; Oracle raised ORA-01790, PostgreSQL "UNION types text and timestamp without time zone
     cannot be matched", also as a derived table, a CTE and a scalar subquery. Branches of datetimeoffset values of

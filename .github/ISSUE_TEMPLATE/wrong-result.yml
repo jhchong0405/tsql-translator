@@ -1,0 +1,97 @@
+name: Wrong result
+description: A translation gives another result than SQL Server, or the target database rejects it
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The translation must give the result of SQL Server, or the translator must refuse the statement. Use this form for a translation that does neither.
+
+        **This issue is public.** Replace private table, column, server, company and person names, and real data, with made-up ones. Keep the column types, the lengths and the upper and lower case: the rules read them.
+
+        Look first in the [known differences](https://github.com/jhchong0405/tsql-translator/blob/main/docs/known-differences.md). Send a security problem as a [private report](https://github.com/jhchong0405/tsql-translator/security/advisories/new), not with this form.
+  - type: textarea
+    id: tsql
+    attributes:
+      label: T-SQL
+      description: The shortest statement that shows the problem, with the rows that it reads (a VALUES list, or CREATE TABLE and INSERT).
+      placeholder: SELECT v.a / 2 AS half FROM (VALUES (3)) AS v(a)
+      render: sql
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      options:
+        - postgres
+        - oracle
+        - postgres and oracle
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - read
+        - write
+      default: 0
+    validations:
+      required: true
+  - type: input
+    id: options
+    attributes:
+      label: Other options
+      description: Each option of translate() or of the command line that is not the default.
+      placeholder: --charset WE8MSWIN1252 --no-text-rules
+  - type: textarea
+    id: schema
+    attributes:
+      label: Schema document
+      description: The smallest catalogue document (docs/schema.md) that shows the problem. Leave it empty when you gave no schema.
+      render: json
+  - type: textarea
+    id: translation
+    attributes:
+      label: Translation
+      description: The SQL that the translator gave, and its warnings.
+      render: sql
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Result of SQL Server
+      description: The rows, the changed rows or the error message.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: shown
+    attributes:
+      label: Result of the target
+      description: The rows, the changed rows or the error message.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the translator
+      description: The output of `tsql-translate --version`, or the commit.
+      placeholder: tsql-translator 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: databases
+    attributes:
+      label: Versions of the databases
+      placeholder: SQL Server 2022 CU26, PostgreSQL 16.4
+  - type: checkboxes
+    id: private
+    attributes:
+      label: Private data
+      options:
+        - label: I replaced the private names and the real data in all fields.
+          required: true

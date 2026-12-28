@@ -20,8 +20,8 @@ The names of ``__all__`` and the fields of the result are the supported surface;
 """
 
 from . import tsql
-from .tsql import (AVAILABLE, PACKAGE_VERSION, PROFILES, VERSION, Unavailable, problem, status, translate,
-                   write_problem)
+from ._contract import PROFILES, Unavailable
+from .tsql import AVAILABLE, PACKAGE_VERSION, VERSION, problem, status, translate, write_problem
 
 __all__ = ["Context", "Options", "translate", "status", "write_problem", "problem", "VERSION", "PACKAGE_VERSION",
            "AVAILABLE", "Unavailable", "build_schema", "schema_signature", "TsqlSchema", "PROFILES",

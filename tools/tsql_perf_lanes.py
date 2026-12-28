@@ -6,36 +6,35 @@ usage: python tools/tsql_perf_lanes.py --code DIR [--code DIR ..] [--corpus DIR]
                                         [--steps] [--only ID,..] [--out FILE.json]
        python tools/tsql_perf_lanes.py --worker --code DIR --corpus DIR --categories C,.. --out FILE.json [--steps]
 
-Each ``--code`` is a checkout of this repository (the first one is the base of the ratios); the
-cases and the catalogues come from ``--corpus`` (default ``tests/tsql_corpus`` of this tree), the same for
-every tree. A round runs one worker process per tree, in the order given, so that each tree imports its own
-translator. A worker translates every case
-and target once (warm-up), then once timed; with ``--steps`` once more with every call of ``tsql._pipeline`` timed
-(the step table: the callees of the statements of its body, read from its source, so that a new step cannot hide;
-``walk`` is P8 to P12 in call order; ``rest`` is the time outside the timed calls: the generator and the inline
-checks). The groups (GENERATED): the cases that a matrix tool writes (``dml/mx_``: the write matrix; ``dml/rcm_``:
-the read-CAST matrix) are "generated", every other case is "hand". The report has, per tree, the p95, median and max
-of each group in each round, the median of the rounds, the ratio of each tree to the first one, the 1-minute load
-average before and after each run, and the git head, tree and dirty count of each tree. The speed rule
-(a p95 over 20 ms, or over two times the p95 of the first tree) is printed per group,
-its ratio part is information only (it waits for the operator). The one-case rule (one translation
-at most
-``CASE_LIMIT_MS``, 300 ms, on each target) is printed per tree and round with every case over its limit
-(``over_case_limit``); ``CASE_LIMITS`` holds the declared exceptions with their own limit: plus1000 (1,000 branches
-of '1' + 1, dml/mx_deep_plus1000) at 500 ms on each target; union1000x2 (1,000 UNION ALL branches of
-two columns, dml/mx_deep_union1000x2) at 400 ms on each target
+Each ``--code`` is a checkout of this repository (the first one is the base of the ratios); the cases and the
+catalogues come from ``--corpus`` (default ``tests/tsql_corpus`` of this tree), the same for every tree. A round runs
+one worker process per tree, in the order given, so that each tree imports its own translator. A worker translates
+every case and target once (warm-up), then once timed; with ``--steps`` once more with every call of
+``tsql._pipeline`` timed (the step table: the callees of the statements of its body, read from its source, so that a
+new step cannot hide; ``walk`` is P8 to P12 in call order; ``rest`` is the time outside the timed calls: the generator
+and the inline checks). A translation that raises has no time: the run counts it by its error class (``errors``; a
+refusal is a result, not an error).
 
-The report: the exit code is 1 when a judged tree
-breaks a limit, 0 when every judged tree keeps them, 2 when a judged tree has no run that counts or no sample. The
-judged trees are every ``--code`` after the first one (the base of the ratios), or the only one. A run (one tree in
-one round) counts only at a 1-minute load average under ``LOAD_LIMIT`` (8) before and after it; the report names
-each run that does not count. A tree breaks a limit when the median over its counted rounds of a group p95 is over
-``P5_LIMIT_MS``, or when one case is over its one-case limit in more than half of its counted rounds. With
-``--only`` the p95 rule is not judged (the p95 of chosen cases is no lane p95), and the report says so. A judged
-tree whose counted runs timed no translation has no report (exit 2), and ``--only`` with a case id that the
-categories do not have is a usage error (exit 2) before any run.
+The groups: the cases that a case tool writes (the id prefixes of ``GENERATED``) are "generated", every other case is
+"hand". The report has, per tree, the p95, median and max of each group in each round, the median of the rounds, the
+ratio of each tree to the first one, the translations that raised, the 1-minute load average before and after each
+run, and the git head, tree and dirty count of each tree. The speed rule (a p95 over 20 ms, or over two times the p95
+of the first tree) is printed per group; its ratio part is information only. The one-case rule (one translation at
+most ``CASE_LIMIT_MS``, 300 ms, on each target) is printed per tree and round with every case over its limit
+(``over_case_limit``); ``CASE_LIMITS`` holds the declared exceptions with their own limit: plus1000 (1,000 branches of
+'1' + 1, dml/mx_deep_plus1000) at 500 ms on each target; union1000x2 (1,000 UNION ALL branches of two columns,
+dml/mx_deep_union1000x2) at 400 ms on each target.
 
-No engine, no database, no server. Run it with the probe venv (sqlglot 30.23.0) at a 1-minute load average under 8.
+The exit code is 1 when a judged tree breaks a limit or a translation of its counted runs raised, 0 when every judged
+tree keeps the limits, 2 when a judged tree has no run that counts or no sample. The judged trees are every ``--code``
+after the first one, or the only one. A run (one tree in one round) counts only at a 1-minute load average under
+``LOAD_LIMIT`` (8) before and after it; the report names each run that does not count. A tree breaks a limit when the
+median over its counted rounds of a group p95 is over ``P5_LIMIT_MS``, or when one case is over its one-case limit in
+more than half of its counted rounds. With ``--only`` the p95 rule is not judged (the p95 of chosen cases is no lane
+p95), and the report says so. A judged tree whose counted runs timed no translation has no report (exit 2), and
+``--only`` with a case id that the categories do not have is a usage error (exit 2) before any run.
+
+No engine, no database, no server: ``pip install -e .`` is enough. Run it at a 1-minute load average under 8.
 """
 import argparse
 import ast
@@ -53,7 +52,7 @@ from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
 TARGETS = ("oracle", "postgres")
-GENERATED = {"dml/mx_": "write matrix", "dml/rcm_": "read-CAST matrix"}
+GENERATED = {"dml/mx_": "write matrix", "dml/class_": "class cases", "dml/matrix_": "matrix cases"}
 GROUPS = ("all", "hand", "generated")
 P5_LIMIT_MS = 20.0
 P5_RATIO = 2.0
@@ -63,7 +62,7 @@ LOAD_LIMIT = 8.0
 
 
 def group_of(case_id):
-    """"generated" for a case that a matrix tool writes (GENERATED), "hand" for every other case."""
+    """"generated" for a case that a case tool writes (GENERATED), "hand" for every other case."""
     return "generated" if case_id.startswith(tuple(GENERATED)) else "hand"
 
 
@@ -85,10 +84,17 @@ def counts(run):
     return max(run["loadavg_before"][0], run["loadavg_after"][0]) < LOAD_LIMIT
 
 
+def error_counts(runs):
+    errors = collections.Counter()
+    for run in runs:
+        errors.update(run.get("errors") or {})
+    return ", ".join("%s %d" % item for item in sorted(errors.items()))
+
+
 def verdict(report):
     """(exit code, lines) of the limits for the judged trees of ``report`` (see the module text): 1 when a judged
-    tree breaks a limit, else 2 when a judged tree has no counted run or its counted runs timed no translation,
-    else 0."""
+    tree breaks a limit or a translation of a counted run raised, else 2 when a judged tree has no counted run or its
+    counted runs timed no translation, else 0."""
     trees = report["trees"]
     lines, failed, missing = [], False, False
     for code in (trees[1:] if len(trees) > 1 else trees):
@@ -102,11 +108,12 @@ def verdict(report):
             missing = True
             lines.append("- %s: no run under a load of %.0f: no report" % (name, LOAD_LIMIT))
             continue
-        if not any(r["groups"]["all"]["n"] for r in valid):
+        errors = error_counts(valid)
+        if not errors and not any(r["groups"]["all"]["n"] for r in valid):
             missing = True
             lines.append("- %s: the counted runs timed no translation: no report" % name)
             continue
-        broken = []
+        broken = ["- FAIL %s: translations of the counted rounds raised: %s" % (name, errors)] if errors else []
         for group in (() if report.get("only") else GROUPS):
             values = [r["groups"][group]["p95"] for r in valid if r["groups"][group]["p95"] is not None]
             if values and statistics.median(values) > P5_LIMIT_MS:
@@ -130,7 +137,7 @@ def verdict(report):
 def report_code(report):
     """Print the report of ``report`` and return its exit code."""
     code, lines = verdict(report)
-    print("\nVerdict (exit %d: %s):" % (code, {0: "every limit kept", 1: "a limit broken",
+    print("\nVerdict (exit %d: %s):" % (code, {0: "every limit kept", 1: "a limit broken or a translation raised",
                                                2: "no report"}[code]))
     print("\n".join(lines))
     return code
@@ -150,7 +157,7 @@ def stats(values):
 
 def pipeline_steps(tsql_module):
     """The callees of the call statements of ``tsql._pipeline`` in source order, as dotted names ("prepass",
-    "tsql_expr.assign_conversion", "walk"): the names that the step table times."""
+    "tsql_assign.assign_conversion", "walk"): the names that the step table times."""
     source = inspect.getsource(tsql_module._pipeline)
     return steps_of(ast.parse(_dedent(source)).body[0])
 
@@ -216,8 +223,8 @@ class StepTimer:
 
 
 def patch_steps(tsql_module, timer):
-    """Patch every callee of ``pipeline_steps`` that is a function of tsql.py or of a module that tsql.py names;
-    returns (patched names, restore function)."""
+    """Patch every callee of ``pipeline_steps`` that is a function of tsql.py or of a module that tsql.py names (a
+    function that this module only passes on: in its own module); returns (patched names, restore function)."""
     patched, undo = [], []
     for name in pipeline_steps(tsql_module):
         owner, attr = (tsql_module, name) if "." not in name else (getattr(tsql_module, name.split(".")[0], None),
@@ -225,6 +232,8 @@ def patch_steps(tsql_module, timer):
         fn = getattr(owner, attr, None) if owner is not None else None
         if owner is None or not inspect.ismodule(owner) or not inspect.isfunction(fn):
             continue
+        if attr not in vars(owner):
+            owner = sys.modules[fn.__module__]
         setattr(owner, attr, timer.wrap(name, fn))
         undo.append((owner, attr, fn))
         patched.append(name)
@@ -283,6 +292,7 @@ def worker(args):
             tsql.translate(text, context)
         except Exception as exc:
             errors[type(exc).__name__] += 1
+            return None
         return (time.perf_counter() - started) * 1000.0
 
     load_before = os.getloadavg()
@@ -290,6 +300,7 @@ def worker(args):
         one(context, text)
     errors.clear()
     times = [(case_id, target, one(context, text)) for case_id, target, context, text in pairs]
+    times = [row for row in times if row[2] is not None]
     load_after = os.getloadavg()
     result = {"code": str(code), "translations": len(times), "errors": dict(errors),
               "loadavg_before": load_before, "loadavg_after": load_after,
@@ -304,6 +315,8 @@ def worker(args):
             for case_id, target, context, text in pairs:
                 timer.reset()
                 total = one(context, text)
+                if total is None:
+                    continue
                 steps = dict(timer.times)
                 steps["rest"] = max(0.0, total - sum(steps.values()))
                 for group in ("all", group_of(case_id)):
@@ -396,6 +409,10 @@ def print_report(report):
             print("| %s | %s | %s | %s | %s | %s | %s |" % (
                 Path(code).name, (entry["git"]["head"] or "")[:9], group, rounds,
                 "%.2f" % median if median is not None else "-", "%.2f" % ratio if ratio else "-", rule))
+    for code in trees:
+        errors = error_counts(report["summary"][code]["rounds"])
+        if errors:
+            print("\nTranslations of %s that raised, all rounds: %s" % (Path(code).name, errors))
     print("\nOne-case rule (%.0f ms; declared exceptions: %s):" % (CASE_LIMIT_MS, ", ".join(
         "%s %.0f ms" % item for item in sorted(CASE_LIMITS.items()))))
     for code in trees:

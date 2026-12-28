@@ -1,85 +1,71 @@
-"""Static checks of group GA (types and cost) of.
+"""Static checks of the type owner and its cost: no decision reads ``node.type`` or ``tsql_type`` outside the owner,
+``rc.type_of`` equals ``sql_type`` after P7 and P10 on fixed inputs (``type_owner_check``), and every function class
+has a type rule or is UNTYPED and refused in a text-rule context (``function_type_check``).
 
-Its levers: the type owner (``type_owner_check``: no decision reads ``node.type`` or ``tsql_type`` outside the owner,
-and ``rc.type_of`` equals ``sql_type`` after P7 and P10 on fixed inputs) and ``function_type_check`` (every function
-class has a type rule, or is UNTYPED and refused in a text-rule context).
-
-* ``owner_routing``: ``tsql_base.TYPE_OWNER`` is ``tsql_expr.sql_type``; the name ``tsql_type`` of ``tsql_query`` and
-  ``tsql_dml`` is ``tsql_base.owner_type``; ``RuleContext.type_of``, ``owner_type`` and ``sql_type`` give one answer.
+* ``owner_routing``: ``tsql_base.TYPE_OWNER`` is ``tsql_types.sql_type``; only ``tsql_base`` defines ``tsql_type`` and
+  ``owner_type``; ``RuleContext.type_of``, ``owner_type`` and ``sql_type`` give one answer.
 * ``type_owner_check``: an AST scan of the translator modules. A function that reads ``node.type`` (also through
   ``getattr``) or calls the pipeline ``tsql_base.tsql_type`` is the owner (``OWNER``), the pipeline typing that makes
   the pipeline type (``PIPELINE``) or a reader carried with its owner group (``CARRIED``); any other reader is a FAIL
-  (a second owner came back). Then the agreement probe: on ``AGREE_INPUTS``, after P7 and after the second typing
-  pass, ``rc.type_of``, ``sql_type``, ``owner_type`` and the name ``tsql_type`` of ``tsql_query`` give the same type
-  for every expression node, and the memo of the owner gives the type that a typing without the memo gives.
+  (a second owner came back), and so is a carried name that reads no type any more. Then the agreement check: on
+  ``AGREE_INPUTS``, after P7 and after the second typing pass, ``rc.type_of``, ``sql_type`` and ``owner_type`` give
+  the same type for every expression node, and the memo of the owner gives the type that a typing without the memo
+  gives.
 * ``memo_validity``: the memo of the owner types a node again when a rule put another operand in its place, lives in
   ``rc.data`` of its translation and is off before P7 typed the statement; the second pass leaves it empty.
 * ``fixed_forms``: the translations that show V2, V6, V7 and STRING_ESCAPE fixed (one text per target).
 * ``second_pass_check``: the second typing pass that runs only when a made node needs it
-(``tsql._second_pass_needed``)
-  gives the translation of the full pass on ``PASS_INPUTS`` (the P10 rules that make references or divisions: Q02,
-  Q07, Q08, Q09, Q18, Q19, the write boundary, MERGE, UPDATE .. FROM).
+  (``tsql_typing._second_pass_needed``) gives the translation of the full pass on ``PASS_INPUTS`` (the P10 rules that
+  make references or divisions: Q02, Q07, Q08, Q09, Q18, Q19, the write boundary, MERGE, UPDATE .. FROM).
 * ``typing_cost``: on long chains (80 terms of text +, 40 ISNULL terms, 39 decimal additions) the owner types each
-  node a bounded number of times (``tsql_expr._operand_type`` calls per node), not once per reader.
+  node a bounded number of times (``tsql_types._operand_type`` calls per node), not once per reader.
 * ``function_type_check``: for every T-SQL function of ``FUNCTIONS`` (name, call, SQL Server result family) on both
   targets: (1) ``sql_type`` of the call after P7 is known, or the name is in ``UNTYPED`` (both ways: a new untyped
-  function and a stale entry FAIL); (2) a function of the text family, typed or not, in a text-rule context (``=
-  'a'`` in WHERE; DISTINCT unless the call is constant) is refused or gets the text rule (T02 / T05): a rule that
-  makes its target form gives it the type, else the guard refuses it; (3) a call that reaches the final tree as the
-  user wrote it (with its name in the target SQL) has the same meaning on the target (``NATIVE_SAME``) or is carried
+  function and a stale entry FAIL); (2) a function of the text family, typed or not, in a text-rule context (``= 'a'``
+  in WHERE; DISTINCT unless the call is constant) is refused or gets the text rule (T02 / T05): a rule that makes its
+  target form gives it the type, else the guard refuses it; (3) a call that reaches the final tree as the user wrote
+  it (with its name in the target SQL) has the same meaning on the target (``NATIVE_SAME``) or is carried
   (``CARRIED_PASSTHROUGH``, with the reason); a new passthrough FAILs.
 * ``untyped_guard_check``: the fail-closed guard of the T rules refuses (R25) an untyped user expression in every
-  text-rule context, and leaves the controls as they were (a column of the catalogue); a comparison of an untyped
-  user function with a number is refused too since the merge stage (decision j: an edge whose
-  child type is unknown in a typed statement refuses, design item 3).
-* ``sequence_type_check``: NEXT VALUE FOR has no type without a declared sequence type, and the declared type when
-  the catalogue holds it (``schema.sequences``).
+  text-rule context, and leaves the controls as they were (a column of the catalogue); a comparison of an untyped user
+  function with a number is refused too (an edge whose child type is unknown in a typed statement refuses).
+* ``sequence_type_check``: NEXT VALUE FOR has no type without a declared sequence type, and the declared type when the
+  catalogue holds it (``schema.sequences``).
 
-Static: in-process translations with the fixture catalogues only (no engine, no database, no server). Every patch
-is restored in a ``finally``.
+Static: in-process translations with the fixture catalogues only (no engine, no database, no server). Every patch is
+restored in a ``finally``.
 """
 
 import ast
+import contextlib
 import re
 
-RULE_FILES = ("tsql.py", "tsql_base.py", "tsql_expr.py", "tsql_query.py", "tsql_dml.py", "tsql_dates.py",
-              "tsql_literals.py", "tsql_odoo.py", "tsql_names.py", "tsql_schema.py", "tsql_convert.py", "tsql_edges.py",
-              "tsql_binding.py", "tsql_owner.py")
+from . import source_index
+from .helpers import refused
 
-OWNER = {
-    "tsql_expr.py": {"sql_type", "_plain_type", "_operand_type", "_arith_type", "_power_type", "_text_function_type"},
-    "tsql_base.py": {"tsql_type", "owner_type", "RuleContext.type_of"},
-}
-PIPELINE = {
-    "tsql.py": {"type_tree", "_take_type", "_type_proxy", "_untyped_columns"},
-}
+OWNER = ("sql_type", "_plain_type", "_operand_type", "_subquery_type", "_arith_type", "_power_type",
+         "_text_function_type", "_recursive_catalogue_type", "tsql_type", "owner_type", "RuleContext.type_of")
+PIPELINE = ("type_tree", "_take_type", "_type_proxy", "_untyped_columns", "_fill_catalogue_types")
 CARRIED = {
-    "tsql.py": {
-        "_decimal_ps": "V01: the variable rules read the pipeline type of a typed literal",
-        "_int_typed": "V01",
-        "_v01_atom": "V01",
-        "_v01_bigint": "V01",
-        "_v01_build": "V01",
-        "_v01_exact": "V01",
-        "_v01_number_family": "V01",
-        "_v01_once": "V01",
-        "_v01_operator_error": "V01",
-        "_v01_pg_date": "V01",
-        "_v01_pg_int": "V01",
-        "_v01_source_range": "V01",
-        "_v01_source_type": "V01",
-        "_v01_tsql_kind": "V01",
-        "_v01_value_family": "V01",
-    },
-    "tsql_base.py": {"type_in": "is_text .. is_bit read it; no module calls them"},
-    "tsql_dates.py": {
-        "_TypeOnly.type_of": "the stand-in context of kind_of over a bare data type (not a node of the statement)",
-        "_text_value": "D rules: a V01 text literal; request: read tsql_base.owner_type",
-    },
-    "tsql_literals.py": {
-        "l06_simple_case": "L06: copies the pipeline type of the simple CASE to the searched "
-                           "CASE that replaces it (no decision; the name _type_of is tsql_base.owner_type)",
-    },
+    "_decimal_ps": "V01: the variable rules read the pipeline type of a typed literal",
+    "_int_typed": "V01",
+    "_money_type": "V01",
+    "_copied_date": "V01: the declared type of a folded date",
+    "_v01_atom": "V01",
+    "_v01_exact": "V01",
+    "_v01_number_family": "V01",
+    "_v01_once": "V01",
+    "_v01_pg_date": "V01",
+    "_v01_pg_int": "V01",
+    "_v01_source_range": "V01",
+    "_v01_source_type": "V01",
+    "_v01_tsql_kind": "V01",
+    "_v01_value_family": "V01",
+    "_t05_stars": "T05: the type of a reference that expand_star made from an output column",
+    "_TypeOnly.type_of": "the stand-in context of kind_of over a bare data type (not a node of the statement)",
+    ("_text_value", "tsql_date_text.py"): "D rules: a V01 text literal; request: read tsql_base.owner_type",
+    "l06_simple_case": "L06: copies the pipeline type of the simple CASE to the searched "
+                       "CASE that replaces it (no decision; the name _type_of is tsql_base.owner_type)",
 }
 
 AGREE_INPUTS = (
@@ -210,7 +196,7 @@ FUNCTIONS = (
     ("SCHEMA_NAME", "SCHEMA_NAME()", "text"),
 )
 UNTYPED = frozenset({
-    "DIFFERENCE", "STRING_ESCAPE", "CHOOSE", "JSON_VALUE", "JSON_QUERY", "ISJSON", "CRYPT_GEN_RANDOM", "FORMATMESSAGE",
+    "DIFFERENCE", "STRING_ESCAPE", "CHOOSE", "JSON_QUERY", "ISJSON", "CRYPT_GEN_RANDOM", "FORMATMESSAGE",
     "COMPRESS", "ERROR_MESSAGE", "OBJECT_ID", "COL_LENGTH"})
 NATIVE_SAME = {
     "postgres": frozenset({"ABS", "ACOS", "ASIN", "ATAN", "COALESCE", "CONCAT", "CONCAT_WS", "COS", "COT", "DEGREES",
@@ -249,15 +235,10 @@ GUARD_CONTROLS = (
 )
 
 
-def _readers(env, file_name):
+def _readers_of(tree):
     """{function name (Class.method for a method; "<module>" for module-level code): the number of reads of ``.type``
-    or ``._type`` (also through ``getattr``) or of the pipeline ``tsql_type``} of ``file_name``."""
-    return _readers_of(env.tree(file_name), file_name)
-
-
-def _readers_of(tree, file_name):
-    """``_readers`` of the ``ast`` module ``tree`` of ``file_name``."""
-    pipeline = {"tsql_type"} if file_name == "tsql_base.py" else set()
+    or ``._type`` (also through ``getattr``) or of the pipeline ``tsql_type``} of the ``ast`` module ``tree``."""
+    pipeline = {node.name for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "tsql_type"}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module == "tsql_base":
             pipeline.update(a.asname or a.name for a in node.names if a.name == "tsql_type")
@@ -308,35 +289,31 @@ def _readers_of(tree, file_name):
 def owner_routing(env):
     from tsql_translator import tsql
     from tsql_translator import tsql_base
-    from tsql_translator import tsql_dml
-    from tsql_translator import tsql_expr
-    from tsql_translator import tsql_query
-    env.check("the type owner is tsql_expr.sql_type (tsql_base.set_type_owner)",
-              tsql_base.TYPE_OWNER is tsql_expr.sql_type, tsql_base.TYPE_OWNER)
-    env.check("the name tsql_type of tsql_query and tsql_dml is tsql_base.owner_type (one owner for the T, Q and M "
-              "rules)", tsql_query.tsql_type is tsql_base.owner_type and tsql_dml.tsql_type is tsql_base.owner_type,
-              (tsql_query.tsql_type, tsql_dml.tsql_type))
+    from tsql_translator import tsql_types
+    env.check("the type owner is tsql_types.sql_type (tsql_base.set_type_owner)",
+              tsql_base.TYPE_OWNER is tsql_types.sql_type, tsql_base.TYPE_OWNER)
+    defined = source_index.definitions("tsql_type") + source_index.definitions("owner_type")
+    env.check("only tsql_base defines tsql_type and owner_type (one owner for the T, Q and M rules)",
+              defined == ["tsql_base.py"] * 2, defined)
     import sqlglot
 
     from tsql_translator import tsql_dialects
     node = sqlglot.parse_one("SELECT LEFT('abcd', 2) AS a", read=tsql_dialects.TsqlX).expressions[0].this
     rc = tsql_base.RuleContext("postgres", "read", tsql.Options(), None)
     answers = [t.sql(dialect="tsql") if t is not None else None
-               for t in (rc.type_of(node), tsql_expr.sql_type(node), tsql_base.owner_type(node),
-                         tsql_query.tsql_type(node), tsql_expr.sql_type(node, rc, "rule"))]
-    env.check("RuleContext.type_of, sql_type, owner_type and the name tsql_type of tsql_query give one answer "
+               for t in (rc.type_of(node), tsql_types.sql_type(node), tsql_base.owner_type(node),
+                         tsql_types.sql_type(node, rc))]
+    env.check("RuleContext.type_of, sql_type and owner_type give one answer "
               "(LEFT('abcd', 2): %s)" % answers[0], len(set(answers)) == 1 and answers[0] is not None, answers)
 
 
 def type_owner_check(env):
     found = {}
-    for file_name in RULE_FILES:
-        for name, reads in _readers(env, file_name).items():
+    for file_name in source_index.modules():
+        for name, reads in _readers_of(source_index.tree_of(file_name)).items():
             found[(file_name, name)] = reads
-    allowed = set()
-    for table in (OWNER, PIPELINE, CARRIED):
-        for file_name, names in table.items():
-            allowed.update((file_name, name) for name in names)
+    carried = source_index.places(CARRIED)
+    allowed = source_index.places(OWNER) | source_index.places(PIPELINE) | carried
     new = sorted("%s:%s (%d)" % (f, n, r) for (f, n), r in found.items() if (f, n) not in allowed)
     env.check("no function outside the type owner reads node.type or the pipeline tsql_type for a decision (a second "
               "owner; the carried readers are listed with their group)", not new, new)
@@ -344,24 +321,26 @@ def type_owner_check(env):
                 "getattr(n, '_type')": "def x99(n):\n    return getattr(n, '_type', None)\n",
                 "a module-level read": "X99 = NODE.type\n",
                 "a read in a method": "class X99:\n    def m(self, n):\n        return n.type\n"}
-    seen = {label: _readers_of(ast.parse(source), "tsql_expr.py") for label, source in controls.items()}
+    seen = {label: _readers_of(ast.parse(source)) for label, source in controls.items()}
     env.check("control: the reader scan finds a read of ._type, getattr(.., '_type'), a module-level read and a read "
               "in a method", all(seen.values()), seen)
-    carried = sorted("%s:%s" % (f, n) for f, names in CARRIED.items() for n in names if (f, n) in found)
-    env.check("the carried readers outside the owner (%d, each with its group: V01 of tsql.py, the L06 type copy of "
-              "tsql_literals, the D-rule text literal)" % len(carried), True, carried)
+    stale = sorted("%s:%s" % key for key in carried if key not in found) + source_index.undefined(CARRIED)
+    env.check("the carried readers outside the owner are current", not stale, stale)
     _agreement(env)
 
 
 def _agreement(env):
-    from tsql_translator import tsql
+    from tsql_translator import tsql_typing
+    from tsql_translator import tsql_variable_values
     from tsql_translator import tsql_base
-    from tsql_translator import tsql_expr
-    from tsql_translator import tsql_query
+    from tsql_translator import tsql_types
     from sqlglot import exp
     problems, seen = [], [0]
-    original_sources, original_tree = tsql._v01_sources, tsql.type_tree
-    original_memo = tsql_expr._type_memo
+    original_sources, original_tree = tsql_variable_values._v01_sources, tsql_typing.type_tree
+    original_memo, unread = tsql_types._type_memo, []
+
+    def memo(rc):
+        return None if unread else original_memo(rc)
 
     def text(dtype):
         return dtype.sql(dialect="tsql") if isinstance(dtype, exp.DataType) else dtype
@@ -372,13 +351,12 @@ def _agreement(env):
                     or isinstance(node, (exp.Predicate, exp.Connector)):
                 continue
             seen[0] += 1
-            answers = [text(rc.type_of(node)), text(tsql_expr.sql_type(node)), text(tsql_base.owner_type(node)),
-                       text(tsql_query.tsql_type(node))]
-            tsql_expr._type_memo = lambda _rc: None
+            answers = [text(rc.type_of(node)), text(tsql_types.sql_type(node)), text(tsql_base.owner_type(node))]
+            unread.append(node)
             try:
-                fresh = text(tsql_expr.sql_type(node))
+                fresh = text(tsql_types.sql_type(node))
             finally:
-                tsql_expr._type_memo = original_memo
+                unread.pop()
             if len(set(answers)) != 1 or answers[1] != fresh:
                 problems.append((where, node.sql(dialect="tsql")[:60], answers, fresh))
 
@@ -389,19 +367,15 @@ def _agreement(env):
     def tree(root, rc, only_missing=False):
         result = original_tree(root, rc, only_missing)
         if only_missing:
-            if tsql_expr.TYPE_MEMO in rc.data:
+            if tsql_types.TYPE_MEMO in rc.data:
                 problems.append(("after P10", "the second typing pass left the memo of the owner", None, None))
             compare(root, rc, "after P10")
         return result
-    tsql._v01_sources, tsql.type_tree = sources, tree
-    try:
+    with env.patched("_v01_sources", sources), env.patched("type_tree", tree), env.patched("_type_memo", memo):
         for sql, mode, category in AGREE_INPUTS:
             for target in env.targets:
                 env.translate(sql, target, mode, category)
-    finally:
-        tsql._v01_sources, tsql.type_tree = original_sources, original_tree
-        tsql_expr._type_memo = original_memo
-    env.check("rc.type_of, sql_type, owner_type and tsql_query's tsql_type agree after P7 and after P10, and the memo "
+    env.check("rc.type_of, sql_type and owner_type agree after P7 and after P10, and the memo "
               "gives the type of a typing without it (%d nodes of %d inputs)" % (seen[0], len(AGREE_INPUTS)),
               seen[0] > 100 and not problems, problems[:6])
 
@@ -414,24 +388,24 @@ def memo_validity(env):
     from tsql_translator import tsql
     from tsql_translator import tsql_base
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     rc = tsql_base.RuleContext("postgres", "read", tsql.Options(), env.schema("dml", "postgres"))
     rc.typed = True
     node = sqlglot.parse_one("SELECT (1 + 2) * 3 AS a", read=tsql_dialects.TsqlX).expressions[0].this
-    first = tsql_expr.sql_type(node, rc)
+    first = tsql_types.sql_type(node, rc)
     node.this.this.set("expression", exp.Literal.number("2.5"))
-    inner = tsql_expr.sql_type(node.this, rc)
+    inner = tsql_types.sql_type(node.this, rc)
     node.set("expression", exp.Literal.number("3.25"))
-    second = tsql_expr.sql_type(node, rc)
+    second = tsql_types.sql_type(node, rc)
     texts = [t.sql(dialect="tsql") if t is not None else None for t in (first, inner, second)]
     env.check("the memo of the owner types a node again when a rule put another operand in its place ((1 + 2) * 3: "
               "%s, then (1 + 2.5): %s, then * 3.25: %s)" % tuple(texts),
               texts[0] == "INTEGER" and texts[1] == "NUMERIC(3, 1)" and texts[2] == "NUMERIC(7, 3)", texts)
-    env.check("the memo of the owner lives in rc.data of its translation (tsql_expr.TYPE_MEMO)",
-              isinstance(rc.data.get(tsql_expr.TYPE_MEMO), dict) and len(rc.data[tsql_expr.TYPE_MEMO]) >= 2,
+    env.check("the memo of the owner lives in rc.data of its translation (tsql_types.TYPE_MEMO)",
+              isinstance(rc.data.get(tsql_types.TYPE_MEMO), dict) and len(rc.data[tsql_types.TYPE_MEMO]) >= 2,
               sorted(rc.data))
     other = tsql_base.RuleContext("postgres", "read", tsql.Options(), None)
-    env.check("a statement that P7 did not type (rc.typed False) has no memo", tsql_expr._type_memo(other) is None
+    env.check("a statement that P7 did not type (rc.typed False) has no memo", tsql_types._type_memo(other) is None
               and tsql_base.active_context() is other)
 
 
@@ -447,13 +421,13 @@ def fixed_forms(env):
                     "SELECT city FROM customers WHERE STRING_ESCAPE(city, 'json') = 'a'"):
             result = env.translate(sql, target)
             env.check("STRING_ESCAPE: %s is refused with a reason (R25) on %s" % (sql[:60], target),
-                      not result.ok and result.refusal.id == "R25" and "STRING_ESCAPE" in result.refusal.message,
+                      refused(result, "STRING_ESCAPE"),
                       result.refusal or result.sql)
 
 
 def second_pass_check(env):
-    from tsql_translator import tsql
-    original = tsql._second_pass_needed
+    from tsql_translator import tsql_typing
+    original = tsql_typing._second_pass_needed
     changed, skipped = [], [0, 0]
 
     def spy(root, made):
@@ -462,16 +436,10 @@ def second_pass_check(env):
         return need
     for sql, mode, category in PASS_INPUTS:
         for target in env.targets:
-            tsql._second_pass_needed = lambda root, made: True
-            try:
+            with env.patched("_second_pass_needed", lambda root, made: True):
                 full = env.translate(sql, target, mode, category)
-            finally:
-                tsql._second_pass_needed = original
-            tsql._second_pass_needed = spy
-            try:
+            with env.patched("_second_pass_needed", spy):
                 limited = env.translate(sql, target, mode, category)
-            finally:
-                tsql._second_pass_needed = original
             if (full.ok, full.sql, full.refusal and full.refusal.id) != (limited.ok, limited.sql,
                                                                          limited.refusal and limited.refusal.id):
                 changed.append((target, sql[:70], (full.sql or str(full.refusal))[:160],
@@ -483,8 +451,8 @@ def second_pass_check(env):
 
 
 def typing_cost(env):
-    from tsql_translator import tsql_expr
-    original = tsql_expr._operand_type
+    from tsql_translator import tsql_types
+    original = tsql_types._operand_type
     calls = {}
 
     def counted(node):
@@ -496,11 +464,8 @@ def typing_cost(env):
     for sql, mode in chains:
         for target in env.targets:
             calls.clear()
-            tsql_expr._operand_type = counted
-            try:
+            with env.patched("_operand_type", counted):
                 result = env.translate(sql, target, mode)
-            finally:
-                tsql_expr._operand_type = original
             worst = max(calls.values()) if calls else 0
             total = sum(calls.values())
             env.check("the owner types each node of %s .. (%s) a bounded number of times on %s (at most 6 per node, "
@@ -508,20 +473,22 @@ def typing_cost(env):
                       result.ok and worst <= 6 and total <= 6 * max(len(calls), 1), (worst, total, result.refusal))
 
 
-def _p7_type(env, sql, target, mode="read", category="dml"):
-    """(translation, sql_type text of the first select item after P7, True when that node reaches the final tree as
-    the user wrote it: not made and in no made node)."""
-    from tsql_translator import tsql
-    from tsql_translator import tsql_expr
+@contextlib.contextmanager
+def _p7_types(env):
+    """A translation function that gives (translation, sql_type text of the first select item after P7, True when that
+    node reaches the final tree as the user wrote it: not made and in no made node)."""
+    from tsql_translator import tsql_variable_values
+    from tsql_translator import tsql_final
+    from tsql_translator import tsql_types
     from sqlglot import exp
-    original = tsql._v01_sources
+    original = tsql_variable_values._v01_sources
     seen = {}
 
     def hook(root, rc):
         select = root.find(exp.Select)
         item = select.expressions[0] if select is not None and select.expressions else None
         value = item.this if isinstance(item, exp.Alias) else item
-        dtype = tsql_expr.sql_type(value) if value is not None else None
+        dtype = tsql_types.sql_type(value) if value is not None else None
         seen["type"] = dtype.sql(dialect="tsql") if dtype is not None else None
         seen["node"] = value
         return original(root, rc)
@@ -534,34 +501,36 @@ def _p7_type(env, sql, target, mode="read", category="dml"):
                 chain.append(chain[-1].parent)
             seen["kept"] = not any(n.meta_get("tsql_made") for n in chain)
         return final_original(root, rc)
-    final_original = tsql_expr.final_write_check
-    tsql._v01_sources, tsql_expr.final_write_check = hook, final
-    try:
-        result = env.translate(sql, target, mode, category)
-    finally:
-        tsql._v01_sources, tsql_expr.final_write_check = original, final_original
-    return result, seen.get("type"), seen.get("kept", False)
+
+    def typed(sql, target):
+        seen.clear()
+        result = env.translate(sql, target)
+        return result, seen.get("type"), seen.get("kept", False)
+    final_original = tsql_final.final_write_check
+    with env.patched("_v01_sources", hook), env.patched("final_write_check", final):
+        yield typed
 
 
 def function_type_check(env):
     untyped_seen, guard_fail, passthrough = set(), [], []
-    for name, call, family in FUNCTIONS:
-        for target in env.targets:
-            result, dtype, kept = _p7_type(env, "SELECT %s AS k FROM w_matrix" % call, target)
-            if dtype is None:
-                untyped_seen.add(name)
-            if kept and result.ok and re.search(r"\b%s\s*\(" % name, result.sql, re.I) \
-                    and name not in NATIVE_SAME[target] and name not in CARRIED_PASSTHROUGH[target]:
-                passthrough.append((target, name, " ".join(result.sql.split())[:100]))
-            if family != "text":
-                continue
-            forms = ["SELECT 1 AS x FROM w_matrix WHERE %s = 'a'" % call]
-            if re.search(r"\bs_|\bt_", call):
-                forms.append("SELECT DISTINCT %s AS k FROM w_matrix" % call)
-            for form, rule in zip(forms, ("T02", "T05")):
-                result = env.translate(form, target)
-                if result.ok and rule not in result.rules:
-                    guard_fail.append((target, form, result.rules))
+    with _p7_types(env) as typed:
+        found = [(name, call, family, target) + typed("SELECT %s AS k FROM w_matrix" % call, target)
+                 for name, call, family in FUNCTIONS for target in env.targets]
+    for name, call, family, target, result, dtype, kept in found:
+        if dtype is None:
+            untyped_seen.add(name)
+        if kept and result.ok and re.search(r"\b%s\s*\(" % name, result.sql, re.I) \
+                and name not in NATIVE_SAME[target] and name not in CARRIED_PASSTHROUGH[target]:
+            passthrough.append((target, name, " ".join(result.sql.split())[:100]))
+        if family != "text":
+            continue
+        forms = ["SELECT 1 AS x FROM w_matrix WHERE %s = 'a'" % call]
+        if re.search(r"\bs_|\bt_", call):
+            forms.append("SELECT DISTINCT %s AS k FROM w_matrix" % call)
+        for form, rule in zip(forms, ("T02", "T05")):
+            result = env.translate(form, target)
+            if result.ok and rule not in result.rules:
+                guard_fail.append((target, form, result.rules))
     env.check("every function of FUNCTIONS has a type after P7 or is declared UNTYPED (%d functions; new untyped: "
               "the owner needs a type rule)" % len(FUNCTIONS), not (untyped_seen - UNTYPED),
               sorted(untyped_seen - UNTYPED))
@@ -578,12 +547,12 @@ def untyped_guard_check(env):
         for target in env.targets:
             result = env.translate(sql, target)
             env.check("guard: %s is refused (R25, the type is not known) on %s" % (sql[:70], target),
-                      not result.ok and result.refusal.id == "R25" and "is not known" in result.refusal.message,
+                      refused(result, "is not known"),
                       result.refusal or result.sql)
     for sql, mode, refusal in GUARD_CONTROLS:
         for target in env.targets:
             result = env.translate(sql, target, mode)
-            ok = (not result.ok and result.refusal.id == refusal) if refusal else result.ok
+            ok = refused(result, rule=refusal) if refusal else result.ok
             env.check("guard control: %s .. on %s %s" % (sql[:70], target, "is refused %s" % refusal if refusal
                                                          else "translates"), ok, result.refusal or result.sql)
 
@@ -594,17 +563,17 @@ def sequence_type_check(env):
     from tsql_translator import tsql
     from tsql_translator import tsql_base
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
+    from tsql_translator import tsql_types
     node = sqlglot.parse_one("SELECT NEXT VALUE FOR dbo.seq_dml", read=tsql_dialects.TsqlX).expressions[0]
     schema = env.schema("dml", "postgres")
     rc = tsql_base.RuleContext("postgres", "read", tsql.Options(), schema)
     env.check("NEXT VALUE FOR has no type when the catalogue holds no sequence type (not the bigint guess, Q2)",
-              tsql_expr.sql_type(node, rc) is None, tsql_expr.sql_type(node, rc))
+              tsql_types.sql_type(node, rc) is None, tsql_types.sql_type(node, rc))
 
     class Declared:
         sequences = {"dbo.seq_dml": "int"}
     stub = tsql_base.RuleContext("postgres", "read", tsql.Options(), Declared())
-    dtype = tsql_expr.sql_type(node, stub)
+    dtype = tsql_types.sql_type(node, stub)
     env.check("NEXT VALUE FOR has the declared type of its sequence when the catalogue holds it (schema.sequences)",
               dtype is not None and dtype.sql(dialect="tsql") == "INTEGER", dtype)
 

@@ -1,56 +1,42 @@
 #!/usr/bin/env python3
-"""Generate the class cases of the query and schemas corpus, with a SQL Server 2022 reference.
+"""Generate the ``class_*`` cases of the query and schemas corpus.
 
-usage: python tools/tsql_class_cases.py [--write [--query-db NAME]] [--list] [--class NAME]...
+Every defect class of the reports is a table below (``CLASSES``): the forms of one class (joins, operators, sources,
+functions) times the operations that the class reaches. The cases run on the shared ``probe_fixture`` (query), on the
+private query database (``probe_query``: the fixture and ``tests/tsql_fixture/extras/query.<engine>.sql``, which holds
+the constraint table ``order_notes``) or on the schemas databases (schemas, PostgreSQL only). The schemas databases
+have no builder, so a new schemas case has no way to get a SQL Server result.
 
-Every defect class of the reports is a table below (``CLASSES``): the forms of one class (joins, operators,
-sources, functions) times the operations that the class reaches. Each generated case is a corpus case of spec 6.1 on
-the shared
-``probe_fixture`` (query), the private query database (``probe_query``: the fixture plus
-``tsql_fixture/extras/query.<engine>.sql``, which holds the constraint table ``order_notes``) or the schemas probe
-databases (schemas, PostgreSQL only). ``--write`` runs every case on SQL Server 2022 (one rolled-back transaction, the
-harness normalisation of ``tests/engines/tsql_engine.py``) and writes the result as ``expect.mssql``; a case whose
-T-SQL, check query and database did not change keeps its recorded reference. ``--query-db`` names the SQL Server
-database with the query extras for a new reference of a ``probe_query`` case (the private ``<prefix>_query`` that
-``run_tsql_engines.sh --db-prefix <prefix> --keep-dbs`` builds). The expected warnings of a target are the ones a
-case states; a case that states none records the warnings that the translator shows now (they are part of the
-reviewed diff of the corpus). A case marked ``golden`` also records its translation as ``expect.<target>.sql``, so
-that check_tsql.py Part A sees a change of the emitted text: the O03 writes, whose damage (the other languages and
-companies of a jsonb column) the SQL Server reference cannot show. Then ``tests/engines/run_engines.sh --only
-<ids>`` proves equal rows, or the declared refusal, on Oracle XE 18c and PostgreSQL 16.
-
-``--write`` replaces the ``class_*`` cases of query.json and schemas.json and keeps every other case as it is (it never rebuilds the corpus from the probe:
-``tools/tsql_corpus_from_probe.py`` would drop the hand-made cases). Run it with the probe venv (pymssql, sqlglot
-30.23.0); the engine settings come from ``TSQL_ENV_DIR`` as in the engine checks. The fixture is synthetic: no
-real data.
+A case keeps the SQL Server result and the accepted translation of its corpus file while its T-SQL, its mode, its check
+query and its database do not change. The expected warnings of a target are those that the case states (``warnings``).
+A case that states none keeps the warnings of its corpus case; a new one gets the warnings that the translator shows
+now, which are part of the reviewed difference of the corpus. The fixture is synthetic: no real data.
 """
-import argparse
-import json
 import sys
 from pathlib import Path
 
 TOOL_DIR = Path(__file__).resolve().parent.parent
-CORPUS = TOOL_DIR / "tests" / "tsql_corpus"
-PREFIX = "class_"
-PREFIXES = ("class_",)
-FIXTURE_DB = {"mssql": "probe_fixture", "oracle": "PROBE_FIXTURE", "postgres": "probe_fixture"}
-QUERY_DB = {"mssql": "probe_query", "oracle": "PROBE_QUERY", "postgres": "probe_query"}
-SCHEMAS_DB = {"mssql": "probe_schemas", "oracle": "PROBE_SCHEMAS", "postgres": "probe_pg"}
+sys.path.insert(0, str(TOOL_DIR / "tools"))
+
+import corpus_cases
+
+from tsql_translator import tsql, tsql_schema
+
+OWNER = corpus_cases.OWNERS["class"]
 PG_ONLY = "the case reads the PostgreSQL shape (Odoo jsonb columns): PostgreSQL only"
-TARGETS = ("oracle", "postgres")
+ODOO = {"profile": "odoo"}
 
 
 def case(cid, tsql, rules, note, mode="read", check=None, category="query", ordered=None, warnings=None,
-         refuse=None, known=None, skip=None, golden=False, options=None, prefix=PREFIX, db="fixture", known_rows=None):
-    return {"id": "%s/%s%s" % (category, prefix, cid), "tsql": tsql, "rules": rules, "note": note, "mode": mode,
-            "check": check, "category": category, "ordered": ordered, "warnings": warnings or {},
-            "refuse": refuse or {}, "known": known or {}, "skip": skip or {}, "golden": golden,
-            "options": options or {}, "db": db, "known_rows": known_rows or {}}
-
-
-def case2(cid, tsql, rules, note, **kw):
-    """A case (id ``<category>/class_<cid>``)."""
-    return case(cid, tsql, rules, note, prefix="class_", **kw)
+         refuse=None, known=None, skip=None, options=None, db="fixture", known_rows=None):
+    parts = {"warnings": warnings, "refuse": refuse, "known": known, "skip": skip, "known_rows": known_rows}
+    expect = {target: {key: part[target] for key, part in parts.items() if part and target in part}
+              for target in corpus_cases.TARGETS}
+    item = {"category": category, "id": "class_" + cid, "tsql": tsql, "rules": rules, "why": note, "mode": mode,
+            "check": check, "ordered": ordered, "expect": expect, "options": options or {}}
+    if category == "schemas":
+        return dict(item, schema="pg_subset")
+    return dict(item, db=corpus_cases.FIXTURE_DB if db == "fixture" else corpus_cases.databases("probe_query"))
 
 
 # -- B1: a text value on the NULL side of an outer join (Oracle blank guard) ------------------------------------------
@@ -94,15 +80,15 @@ def outer_join_cases():
             if join_name == "full" and tail.startswith("ORDER BY"):
                 tsql = tsql.replace("ORDER BY o.order_id", "ORDER BY o.order_id, c.customer_id")
             out.append(case("oj_%s_%s" % (join_name, op_name), tsql, rules,
-                            "A NOT NULL text column on the NULL side of an outer join (Oracle)",
+                            "a NOT NULL text column on the NULL side of an outer join (Oracle)",
                             ordered=ordered))
     sub = ("SELECT order_id FROM orders WHERE order_no NOT IN (SELECT c.code FROM orders o LEFT JOIN customers c ON "
            "c.customer_id = o.customer_id WHERE o.order_id IN (1016, 1001)) ORDER BY order_id")
     out.append(case("oj_left_not_in_subquery", sub, ["T02"],
-                    "A subquery projection from the NULL side (SQL Server: NOT IN with a NULL)"))
+                    "a subquery projection from the NULL side (SQL Server: NOT IN with a NULL)"))
     sub = ("SELECT order_id FROM orders WHERE order_no IN (SELECT ISNULL(c.code, 'SO-1016') FROM orders o LEFT JOIN "
            "customers c ON c.customer_id = o.customer_id WHERE o.order_id = 1016) ORDER BY order_id")
-    out.append(case("oj_left_in_isnull", sub, ["T02"], "Control, ISNULL over the NULL side"))
+    out.append(case("oj_left_in_isnull", sub, ["T02"], "control, ISNULL over the NULL side"))
     return out
 
 
@@ -128,7 +114,7 @@ def id_lookup_cases():
         ("sn_alias", "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.schemas n WHERE SCHEMA_NAME(n.schema_id) = n.name) "
                      "THEN 1 ELSE 0 END AS ok"),
     ]
-    return [case(cid, tsql, ["Q21", "Q22"], "A name lookup by an id of the user's query")
+    return [case(cid, tsql, ["Q21", "Q22"], "a name lookup by an id of the user's query")
             for cid, tsql in rows]
 
 
@@ -153,8 +139,8 @@ def odoo_write_cases():
         ("o03_name_nullif", "UPDATE product_template SET name = NULLIF(name, N'Brake Pad') WHERE id = 1",
          "SELECT id, name FROM product_template WHERE id IN (1, 2) ORDER BY id", ["O01", "O03"]),
     ]
-    return [case(cid, tsql, rules, "An O03 value that can be NULL keeps the other jsonb keys",
-                 mode="write", check=check, category="schemas", skip={"oracle": PG_ONLY}, golden=True)
+    return [case(cid, tsql, rules, "an O03 value that can be NULL keeps the other jsonb keys",
+                 mode="write", check=check, category="schemas", skip={"oracle": PG_ONLY}, options=ODOO)
             for cid, tsql, check, rules in rows]
 
 
@@ -179,7 +165,7 @@ def partition_cases():
             tsql = "SELECT customer_id, %s AS w FROM customers WHERE customer_id <> 4 ORDER BY customer_id" % (
                 func.format(k=key))
             out.append(case("pb_%s_%s" % (key_name, func_name), tsql, ["T05"],
-                            "A text PARTITION BY key"))
+                            "a text PARTITION BY key"))
     more = [
         ("pb_status_count", "SELECT order_id, COUNT(*) OVER (PARTITION BY status) AS n FROM orders ORDER BY order_id"),
         ("pb_dedupe_idiom", "SELECT customer_id FROM (SELECT customer_id, ROW_NUMBER() OVER (PARTITION BY name ORDER "
@@ -192,7 +178,7 @@ def partition_cases():
         ("pb_int_control", "SELECT order_id, COUNT(*) OVER (PARTITION BY customer_id) AS n FROM orders ORDER BY "
                            "order_id"),
     ]
-    out.extend(case(cid, tsql, ["T05"], "A text PARTITION BY key") for cid, tsql in more)
+    out.extend(case(cid, tsql, ["T05"], "a text PARTITION BY key") for cid, tsql in more)
     return out
 
 
@@ -233,7 +219,7 @@ def star_cases():
         ("ds_star_order", "SELECT DISTINCT * FROM (SELECT name FROM customers WHERE customer_id IN (8, 9, 10, 15, "
                           "16)) d ORDER BY name"),
     ]
-    return [case(cid, tsql, ["T05"], "Rows merged with * or with a window or subquery item")
+    return [case(cid, tsql, ["T05"], "rows merged with * or with a window or subquery item")
             for cid, tsql in rows]
 
 
@@ -256,7 +242,7 @@ def range_cases():
                 tsql = "SELECT customer_id FROM customers WHERE %s %s %s AND customer_id <> 4 ORDER BY customer_id" % (
                     column, op, literal)
                 out.append(case("rg_%s_%s_%s" % (column, names[op], lit_name), tsql, ["T02"],
-                                "A text order compares by the T03 key"))
+                                "a text order compares by the T03 key"))
     more = [
         ("rg_between_d_f", "SELECT customer_id FROM customers WHERE name BETWEEN 'D' AND 'F' ORDER BY customer_id"),
         ("rg_not_between", "SELECT customer_id FROM customers WHERE name NOT BETWEEN 'b' AND 'P' AND customer_id <> 4 "
@@ -276,15 +262,15 @@ def range_cases():
                     "customer_id <> 4 ORDER BY customer_id"),
         ("rg_int_control", "SELECT order_id FROM orders WHERE customer_id > 10 ORDER BY order_id"),
     ]
-    out.extend(case(cid, tsql, ["T02"], "A text order compares by the T03 key") for cid, tsql in more)
+    out.extend(case(cid, tsql, ["T02"], "a text order compares by the T03 key") for cid, tsql in more)
     # a PostgreSQL database without und-x-icu keeps the code-point order of the lower-case text: W25 says so
     no_icu = {"icu_collations": []}
     known = {"postgres": "by_design: no und-x-icu collation: the code-point order (W25)"}
     out.append(case("rg_no_icu_filter", "SELECT customer_id FROM customers WHERE name > 'M' AND customer_id <> 4 "
-                    "ORDER BY customer_id", ["T02", "T03"], "No ICU collation, W25",
+                    "ORDER BY customer_id", ["T02", "T03"], "no ICU collation, W25",
                     options=no_icu, warnings={"postgres": ["W25"]}, known=known))
     out.append(case("rg_no_icu_order", "SELECT customer_id FROM customers WHERE customer_id IN (8, 10, 15, 16) "
-                    "ORDER BY name", ["T03"], "No ICU collation, W25", options=no_icu,
+                    "ORDER BY name", ["T03"], "no ICU collation, W25", options=no_icu,
                     warnings={"postgres": ["W25"]}, known=known))
     return out
 
@@ -305,7 +291,7 @@ def set_chain_cases():
             _one(1), _one(2), _one(1), _one(1), _one(3), _one(4))),
         ("q12_flat_control", "%s UNION %s INTERSECT %s" % (_one(1), _one(2), _one(3))),
     ]
-    return [case(cid, tsql, ["Q12"], "A set-operation chain inside parentheses", ordered=False)
+    return [case(cid, tsql, ["Q12"], "a set-operation chain inside parentheses", ordered=False)
             for cid, tsql in rows]
 
 
@@ -342,11 +328,11 @@ def like_empty_cases():
             tsql = BLANK_ROWS.format(t=dtype) + " SELECT id FROM v WHERE s %s '' ORDER BY id" % op
             known = {"oracle": EMPTY_NULL} if op_name == "like" else {}
             out.append(case("lk_empty_%s_%s" % (type_name, op_name), tsql, ["T01"],
-                            "An empty LIKE pattern", known=known))
+                            "an empty LIKE pattern", known=known))
     out.append(case("lk_empty_status", "SELECT order_id FROM orders WHERE status LIKE '' ORDER BY order_id", ["T01"],
-                    "An empty LIKE pattern on a catalogue varchar column"))
+                    "an empty LIKE pattern on a catalogue varchar column"))
     out.append(case("lk_empty_status_not", "SELECT COUNT(*) AS n FROM orders WHERE status NOT LIKE ''", ["T01"],
-                    "An empty LIKE pattern on a catalogue varchar column"))
+                    "an empty LIKE pattern on a catalogue varchar column"))
     return out
 
 
@@ -376,7 +362,7 @@ def pivot_cases():
         ("pv_count_int_key", "SELECT * FROM (SELECT order_id, status, customer_id FROM orders WHERE order_id < 1005) s "
                              "PIVOT (COUNT(customer_id) FOR status IN ([PAID], [NEW])) p ORDER BY order_id"),
     ]
-    return [case(cid, tsql, ["Q18", "T05"], "F8/F10: PIVOT grouped by text, MIN/MAX of text")
+    return [case(cid, tsql, ["Q18", "T05"], "PIVOT grouped by text, MIN/MAX of text")
             for cid, tsql in rows]
 
 
@@ -396,7 +382,7 @@ def blank_literal_cases():
                          "WHERE NOT (c.code = '  ') ORDER BY o.order_id"),
         ("bl_not_in", "SELECT order_id FROM orders WHERE status NOT IN ('  ', 'NEW') ORDER BY order_id"),
     ]
-    return [case(cid, tsql, ["T02"], "F11: an all-blank literal on Oracle under NOT") for cid, tsql in rows]
+    return [case(cid, tsql, ["T02"], "an all-blank literal on Oracle under NOT") for cid, tsql in rows]
 
 
 # -- M6: a correlated subquery that reads a merged GROUP BY key (PostgreSQL: "subquery uses ungrouped column") --------
@@ -413,7 +399,7 @@ def outer_key_cases():
                              "= c.city AND o.status = 'NEW')) x"),
         ("gk_distinct", "SELECT COUNT(*) AS g FROM (SELECT DISTINCT c.city, %s AS n FROM customers c) x" % sub),
     ]
-    return [case(cid, tsql, ["T05", "T02"], "A subquery reads a merged GROUP BY key")
+    return [case(cid, tsql, ["T05", "T02"], "a subquery reads a merged GROUP BY key")
             for cid, tsql in rows]
 
 
@@ -477,8 +463,8 @@ def wrap_nested_cases():
             inner = outer.format(cols=cols, src=src, where=" " + where if where else "", first=first)
             tsql = "%sSELECT COUNT(*) AS n, SUM(w) AS sw%s FROM (%s) x" % (
                 with_, ", SUM(%s) AS sk" % number if number else "", inner)
-            out.append(case2("wn_%s_%s" % (nest_name, outer_name), tsql, ["T05"],
-                             "A select nested in a DISTINCT select that T05 wraps"))
+            out.append(case("wn_%s_%s" % (nest_name, outer_name), tsql, ["T05"],
+                             "a select nested in a DISTINCT select that T05 wraps"))
     return out
 
 
@@ -524,7 +510,7 @@ def constraint_view_cases():
                         "k.TABLE_NAME = t.TABLE_NAME WHERE t.CONSTRAINT_TYPE = 'PRIMARY KEY' AND t.TABLE_NAME = "
                         "'order_lines' ORDER BY k.ORDINAL_POSITION"),
     ]
-    return [case2(cid, tsql, ["Q20"], "The INFORMATION_SCHEMA constraint views (SQL Server rows)",
+    return [case(cid, tsql, ["Q20"], "the INFORMATION_SCHEMA constraint views (SQL Server rows)",
                   refuse={"oracle": "R32"}, db="query") for cid, tsql in rows]
 
 
@@ -546,8 +532,8 @@ def like_three_valued_cases():
         for pat_name, pattern in LIKE3_PATTERNS.items():
             for form_name, form in LIKE3_FORMS.items():
                 tsql = BLANK_ROWS.format(t=dtype) + " " + form.format(p=pattern)
-                out.append(case2("l3_%s_%s_%s" % (type_name, pat_name, form_name), tsql, ["T01"],
-                                 "A LIKE that the targets rewrite keeps NULL as UNKNOWN under NOT"))
+                out.append(case("l3_%s_%s_%s" % (type_name, pat_name, form_name), tsql, ["T01"],
+                                 "a LIKE that the targets rewrite keeps NULL as UNKNOWN under NOT"))
     more = [
         ("l3_status_not_empty", "SELECT order_id FROM orders WHERE NOT (status LIKE '') ORDER BY order_id"),
         ("l3_status_not_not_empty", "SELECT order_id FROM orders WHERE NOT (status NOT LIKE '') ORDER BY order_id"),
@@ -557,7 +543,7 @@ def like_three_valued_cases():
         ("l3_note_not_open", "SELECT customer_id FROM customers WHERE NOT (note LIKE N'x[y') AND customer_id <> 4 "
                              "ORDER BY customer_id"),
     ]
-    out.extend(case2(cid, tsql, ["T01"], "A LIKE that the targets rewrite keeps NULL as UNKNOWN "
+    out.extend(case(cid, tsql, ["T01"], "a LIKE that the targets rewrite keeps NULL as UNKNOWN "
                      "under NOT") for cid, tsql in more)
     return out
 
@@ -581,7 +567,7 @@ def outer_key2_cases():
         ("gk2_distinct_unqualified", "SELECT COUNT(*) AS g, SUM(x.n) AS s FROM (SELECT DISTINCT city, %s AS n FROM "
                                      "customers c) x" % sub),
     ]
-    return [case2(cid, tsql, ["T05", "T02"], "A subquery reads a merged GROUP BY key (unqualified)")
+    return [case(cid, tsql, ["T05", "T02"], "a subquery reads a merged GROUP BY key (unqualified)")
             for cid, tsql in rows]
 
 
@@ -607,11 +593,11 @@ def star_apply_cases():
         ("sa_int_control", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT x.* FROM customers k CROSS APPLY (SELECT "
                            "o.customer_id FROM orders o WHERE o.customer_id = k.customer_id) x) y"),
     ]
-    out = [case2(cid, tsql, ["T05", "Q07"], "* of a select that merges rows over APPLY")
+    out = [case(cid, tsql, ["T05", "Q07"], "* of a select that merges rows over APPLY")
            for cid, tsql in rows]
-    out.append(case2("sa_string_split", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT * FROM STRING_SPLIT('a,A,a ', "
+    out.append(case("sa_string_split", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT * FROM STRING_SPLIT('a,A,a ', "
                      "',')) s", ["T05"], "* of a table function in a DISTINCT select; the columns of "
-                     "STRING_SPLIT are known, so * expands "
+                     "STRING_SPLIT are known (value, of the type of the string: ), so * expands "
                      "and the DISTINCT folds on both targets (on Oracle S22 of P2 writes it as a derived table); * of "
                      "another table function is refused (R25)"))
     return out
@@ -643,8 +629,8 @@ def collate_key_cases():
     for coll_name, collation in COLLATIONS.items():
         for form_name, form in COLLATE_FORMS.items():
             tsql = COLLATE_ROWS + " " + form.format(c=collation)
-            out.append(case2("ck_%s_%s" % (form_name, coll_name), tsql, ["T05", "T06"],
-                             "A text key with COLLATE groups as the collation says"))
+            out.append(case("ck_%s_%s" % (form_name, coll_name), tsql, ["T05", "T06"],
+                             "a text key with COLLATE groups as the collation says"))
     return out
 
 
@@ -658,7 +644,7 @@ def object_shadow_cases():
         ("os_typed_control", "SELECT COUNT(*) AS n FROM sys.columns WHERE object_id = OBJECT_ID('order_notes', 'U')"),
         ("os_table_columns", "SELECT COUNT(*) AS n FROM sys.columns WHERE object_id = OBJECT_ID('dbo.orders')"),
     ]
-    return [case2(cid, tsql, ["Q21", "Q22"], "OBJECT_ID of a name that a trigger or a materialized "
+    return [case(cid, tsql, ["Q21", "Q22"], "OBJECT_ID of a name that a trigger or a materialized "
                   "view shares", db="query") for cid, tsql in rows]
 
 
@@ -680,7 +666,7 @@ def word_sort_cases():
                             "BY n"),
         ("ws_order_varchar", "SELECT n FROM (VALUES ('coop'), ('co-op'), ('cop'), ('cooq')) v(n) ORDER BY n"),
     ]
-    return [case2(cid, tsql, ["T02", "T03"], "A text order with a hyphen or an apostrophe")
+    return [case(cid, tsql, ["T02", "T03"], "a text order with a hyphen or an apostrophe")
             for cid, tsql in rows]
 
 
@@ -742,24 +728,24 @@ def reported_input_cases():
         ("v_n6_partition_ci", "SELECT customer_id, COUNT(*) OVER (PARTITION BY city COLLATE Latin1_General_CI_AS) AS "
                               "n FROM customers ORDER BY customer_id", ["T05", "T06"], {}),
     ]
-    return [case2(cid, tsql, rules, "An input of the reports as written", **kw)
+    return [case(cid, tsql, rules, "an input of the reported statements as written", **kw)
             for cid, tsql, rules, kw in rows]
 
 
 def reported_schema_cases():
-    """The PostgreSQL inputs of the reports (schemas category, PostgreSQL only). The SQL Server schemas probe database has
-    the PostgreSQL tables without their constraints, so the constraint view case keeps its translation as a golden text and
+    """The PostgreSQL inputs of the reports (schemas category, PostgreSQL only). The SQL Server schemas database has the
+    PostgreSQL tables without their constraints, so the constraint view case keeps its translation as a golden text and
     states the difference (the order_notes cases of the query category prove the rows)."""
     price = "SELECT id, standard_price FROM product_product ORDER BY id"
     fk = ("SELECT ccu.COLUMN_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc JOIN "
           "INFORMATION_SCHEMA.CONSTRAINT_COLUMN_USAGE ccu ON ccu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME WHERE "
           "tc.CONSTRAINT_TYPE = 'FOREIGN KEY' AND tc.TABLE_NAME = 'sale_order_line'")
     return [
-        case2("v_o2_price_arith", "UPDATE product_product SET standard_price = standard_price * 1.1 WHERE id = 5",
-              ["O02", "O03"], "An input of the reports as written (O03 keeps the other keys)",
-              mode="write", check=price, category="schemas", skip={"oracle": PG_ONLY}, golden=True),
-        case2("v_n2_ccu_fk", fk, ["Q20"], "A reported PostgreSQL input (FOREIGN KEY columns)",
-              category="schemas", skip={"oracle": PG_ONLY}, golden=True,
+        case("v_o2_price_arith", "UPDATE product_product SET standard_price = standard_price * 1.1 WHERE id = 5",
+              ["O02", "O03"], "an input of the reported statements as written (O03 keeps the other keys)",
+              mode="write", check=price, category="schemas", skip={"oracle": PG_ONLY}, options=ODOO),
+        case("v_n2_ccu_fk", fk, ["Q20"], "a reported PostgreSQL input (FOREIGN KEY columns)",
+              category="schemas", skip={"oracle": PG_ONLY},
               known={"postgres": "fixture_limit: the SQL Server schemas probe database has no constraints (the "
                                  "query cases class_cv_* prove the rows on order_notes)"}),
     ]
@@ -818,8 +804,8 @@ def apply_type_cases():
             if src_name == "bare" and op_name == "column_eq":
                 continue  # o2.status makes the bare name ambiguous (Msg 209)
             tsql = form.format(c=column, t=tie, f=from_)
-            out.append(case2("ap_%s_%s" % (src_name, op_name), tsql, rules + ["Q07"],
-                               " A text column of an APPLY or STRING_SPLIT source",
+            out.append(case("ap_%s_%s" % (src_name, op_name), tsql, rules + ["Q07"],
+                               "a text column of an APPLY or STRING_SPLIT source",
                                ordered=ordered))
     # the inputs of the report on the fixture tables, the merged rows counted
     rows = [
@@ -854,11 +840,11 @@ def apply_type_cases():
                               "WHERE o.customer_id = c.customer_id) x) SELECT COUNT(*) AS n FROM (SELECT DISTINCT "
                               "status FROM s) z"),
     ]
-    out.extend(case2(cid, tsql, ["T05", "T02", "Q07"], " A text column of an APPLY source "
-                       "(report input or control)") for cid, tsql in rows)
-    out.append(case2("ap_star_openjson_refused", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT x.* FROM customers c "
+    out.extend(case(cid, tsql, ["T05", "T02", "Q07"], "a text column of an APPLY source "
+                       "(reported input or control)") for cid, tsql in rows)
+    out.append(case("ap_star_openjson_refused", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT x.* FROM customers c "
                        "CROSS APPLY OPENJSON(N'[\"a\",\"A\"]') x WHERE c.customer_id = 1) s", ["T05", "Q07"],
-                       " * of a table function other than STRING_SPLIT in a DISTINCT select "
+                       "* of a table function other than STRING_SPLIT in a DISTINCT select "
                        "stays refused (its columns are unknown)", refuse={"oracle": "R25", "postgres": "R25"}))
     return out
 
@@ -913,21 +899,21 @@ def pivot_shape_cases():
             if src_name.startswith("table") and op_name == "distinct_star":
                 continue  # orders.remarks is a CLOB on Oracle (a T05 * over a CLOB: not covered here); products below
             tsql = with_ + form.format(f=from_, s=text)
-            out.append(case2("up_%s_%s" % (src_name, op_name), tsql, ["Q19", "T05", "T03"],
-                               " The columns, the name and the labels of an UNPIVOT result",
+            out.append(case("up_%s_%s" % (src_name, op_name), tsql, ["Q19", "T05", "T03"],
+                               "the columns, the name and the labels of an UNPIVOT result",
                                ordered=ordered))
     products = "FROM products UNPIVOT (amt FOR qn IN (parent_id, qty_on_hand)) u"
-    out.append(case2("up_products_distinct_star", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT * %s) z" % products,
-                       ["Q19", "T05"], " DISTINCT * of an UNPIVOT of a catalogue table"))
-    out.append(case2("up_products_star", "SELECT * %s WHERE product_id IN (3, 5) ORDER BY product_id, qn" % products,
-                       ["Q19"], " * of an UNPIVOT of a catalogue table (the value column "
+    out.append(case("up_products_distinct_star", "SELECT COUNT(*) AS n FROM (SELECT DISTINCT * %s) z" % products,
+                       ["Q19", "T05"], "DISTINCT * of an UNPIVOT of a catalogue table"))
+    out.append(case("up_products_star", "SELECT * %s WHERE product_id IN (3, 5) ORDER BY product_id, qn" % products,
+                       ["Q19"], "* of an UNPIVOT of a catalogue table (the value column "
                        "before the name column)", ordered=True))
     # the input of the report on a fixture table
-    out.append(case2("up_b3_group_order", "SELECT qn, COUNT(*) AS n FROM products UNPIVOT (amt FOR qn IN "
+    out.append(case("up_b3_group_order", "SELECT qn, COUNT(*) AS n FROM products UNPIVOT (amt FOR qn IN "
                        "(parent_id, qty_on_hand)) u GROUP BY qn ORDER BY qn", ["Q19", "T05", "T03"],
-                       "The report input (GROUP BY and ORDER BY of the UNPIVOT name column)",
+                       "the reported input (GROUP BY and ORDER BY of the UNPIVOT name column)",
                        ordered=True))
-    out.extend(case2(cid, tsql, ["Q18", "T05", "T03"], " The columns and the name of a PIVOT "
+    out.extend(case(cid, tsql, ["Q18", "T05", "T03"], "the columns and the name of a PIVOT "
                        "result", ordered=True if " ORDER BY " in tsql and not tsql.startswith("SELECT COUNT") else None)
                for cid, tsql in PIVOT_ROWS)
     return out
@@ -963,7 +949,7 @@ def small_form_cases():
     out = []
     for cid, tsql, rules, kw in rows:
         ordered = True if " ORDER BY " in tsql and kw.get("mode") != "write" else None
-        out.append(case2(cid, tsql, rules, "A small form of the reports",
+        out.append(case(cid, tsql, rules, "a small form of the reports",
                          ordered=ordered, **kw))
     return out
 
@@ -1018,7 +1004,7 @@ def composed_form_cases():
     out = []
     for cid, tsql, rules, kw in rows:
         ordered = True if " ORDER BY " in tsql else None
-        out.append(case2(cid, tsql, rules, "A class that the composed gates found", ordered=ordered, **kw))
+        out.append(case(cid, tsql, rules, "a class that the composed gates found", ordered=ordered, **kw))
     return out
 
 
@@ -1072,7 +1058,7 @@ UNNAMED_EXTRA_EXPRS = ("upper", "rtrim", "case")
 
 
 def unnamed_item_cases():
-    note = " A text expression without a name under T05 (GROUP BY or DISTINCT)"
+    note = "a text expression without a name under T05 (GROUP BY or DISTINCT)"
     out = []
     for expr_name, expr in UNNAMED_EXPRS.items():
         for op_name, (form, ordered) in UNNAMED_OPS.items():
@@ -1081,19 +1067,21 @@ def unnamed_item_cases():
                 # with an alias and with the T rules off (ORDER BY STATE + '': ORA-00979, PostgreSQL "operator does
                 # not exist: character varying + unknown")
                 continue
-            out.append(case2("nn_%s_%s" % (expr_name, op_name), form.format(e=expr), ["T05", "T02"], note,
-                               ordered=ordered))
+            warnings = {"oracle": ["W01", "W03"], "postgres": []} if expr_name == "left" else None
+            out.append(case("nn_%s_%s" % (expr_name, op_name), form.format(e=expr), ["T05", "T02"], note,
+                             ordered=ordered, warnings=warnings))
     for expr_name in UNNAMED_EXTRA_EXPRS:
         for op_name, (form, ordered) in UNNAMED_EXTRA_OPS.items():
-            out.append(case2("nn_%s_%s" % (expr_name, op_name), form.format(e=UNNAMED_EXPRS[expr_name]),
+            out.append(case("nn_%s_%s" % (expr_name, op_name), form.format(e=UNNAMED_EXPRS[expr_name]),
                                ["T05", "T02"], note, ordered=ordered))
     pg = [
-        ("nn_pg_group", "SELECT UPPER([name]), COUNT(*) AS n FROM [product_category] GROUP BY UPPER([name])"),
-        ("nn_pg_distinct_translated", "SELECT DISTINCT UPPER(name) FROM product_template"),
-        ("nn_pg_group_translated", "SELECT UPPER(name), COUNT(*) AS n FROM product_template GROUP BY UPPER(name)"),
+        ("nn_pg_group", "SELECT UPPER([name]), COUNT(*) AS n FROM [product_category] GROUP BY UPPER([name])", None),
+        ("nn_pg_distinct_translated", "SELECT DISTINCT UPPER(name) FROM product_template", ODOO),
+        ("nn_pg_group_translated", "SELECT UPPER(name), COUNT(*) AS n FROM product_template GROUP BY UPPER(name)",
+         ODOO),
     ]
-    out.extend(case2(cid, tsql, ["T05", "T02", "O01"], note + ", on the PostgreSQL catalogue", category="schemas",
-                       skip={"oracle": PG_ONLY}) for cid, tsql in pg)
+    out.extend(case(cid, tsql, ["T05", "T02", "O01"], note + ", on the PostgreSQL catalogue", category="schemas",
+                     skip={"oracle": PG_ONLY}, options=options) for cid, tsql, options in pg)
     return out
 
 
@@ -1118,27 +1106,28 @@ def text_gate_cases():
         ("st_from_comment_control", "SELECT /* all */ * FROM products WHERE product_id = 1", {}),
         ("st_count_star_control", "SELECT COUNT(*) /* x */ AS n FROM products", {}),
     ]
-    out = [case2(cid, tsql, ["Q01"], "the Q01 text gate", **kw)
+    out = [case(cid, tsql, ["Q01"], "the Q01 text gate", **kw)
            for cid, tsql, kw in rows]
+    no_warning = {"warnings": {"postgres": []}}
     pg = [
         ("up_pg_translated_in", "SELECT id, k, v FROM res_country UNPIVOT (v FOR k IN (name, vat_label)) u ORDER BY "
-                                "id", True),
-        ("up_pg_translated_star", "SELECT * FROM res_country UNPIVOT (v FOR k IN (name, vat_label)) u", None),
+                                "id", True, {}),
+        ("up_pg_translated_star", "SELECT * FROM res_country UNPIVOT (v FOR k IN (name, vat_label)) u", None, {}),
         ("up_pg_translated_pass", "SELECT name, k, v FROM res_country UNPIVOT (v FOR k IN (id, phone_code)) u ORDER "
-                                  "BY v", True),
+                                  "BY v", True, no_warning),
         ("up_pg_translated_pass_where", "SELECT k, v FROM res_country UNPIVOT (v FOR k IN (id, phone_code)) u WHERE "
-                                        "name = 'Japan'", None),
-        ("up_pg_translated_pass_star", "SELECT * FROM res_country UNPIVOT (v FOR k IN (id, phone_code)) u", None),
+                                        "name = 'Japan'", None, no_warning),
+        ("up_pg_translated_pass_star", "SELECT * FROM res_country UNPIVOT (v FOR k IN (id, phone_code)) u", None, {}),
         ("up_pg_translated_alias", "SELECT u.name AS country, u.k, u.v FROM res_country c UNPIVOT (v FOR k IN (id, "
-                                   "phone_code)) u ORDER BY u.v", True),
+                                   "phone_code)) u ORDER BY u.v", True, no_warning),
         ("up_pg_derived_control", "SELECT name, k, v FROM (SELECT name, id, phone_code FROM res_country) s UNPIVOT (v "
-                                  "FOR k IN (id, phone_code)) u ORDER BY v", True),
+                                  "FOR k IN (id, phone_code)) u ORDER BY v", True, {}),
         ("up_pg_plain_control", "SELECT code, k, v FROM res_country UNPIVOT (v FOR k IN (id, phone_code)) u ORDER BY "
-                                "v", True),
+                                "v", True, no_warning),
     ]
-    out.extend(case2(cid, tsql, ["Q19", "O01"], ""
-                       "(UNPIVOT of a PostgreSQL table with translated fields)", category="schemas",
-                       skip={"oracle": PG_ONLY}, ordered=ordered) for cid, tsql, ordered in pg)
+    out.extend(case(cid, tsql, ["Q19", "O01"], "UNPIVOT of a PostgreSQL table with translated fields",
+                     category="schemas", skip={"oracle": PG_ONLY}, options=ODOO, ordered=ordered, **kw)
+               for cid, tsql, ordered, kw in pg)
     return out
 
 
@@ -1156,135 +1145,34 @@ CLASSES = {"info_schema": info_schema_cases, "outer_key": outer_key_cases, "oute
            "composed_forms": composed_form_cases, "unnamed_item": unnamed_item_cases, "text_gate": text_gate_cases}
 
 
-def all_cases(names=None):
+def _shown_warnings(case, target, schemas, refusal_stated):
+    result = tsql.translate(case["tsql"], tsql.Context(target, case["mode"], schemas.get(case, target, {}),
+                                                       tsql.Options(**case["options"])))
+    if not result.ok and not refusal_stated:
+        raise SystemExit("%s is refused on %s and the case states no refusal: %s %s"
+                         % (case["id"], target, result.refusal.id, result.refusal.message))
+    return [note.id for note in result.warnings]
+
+
+def all_cases():
+    kept, marks = corpus_cases.recorded_cases(OWNER), corpus_cases.expect_marks()["cases"]
+    schemas = corpus_cases.engines.Schemas(tsql_schema)
     out = []
     for name, make in CLASSES.items():
-        if names and name not in names:
-            continue
         for item in make():
-            item["class"] = name
+            item["why"] += " (tools/tsql_class_cases.py class %s)" % name
+            case = corpus_cases.corpus_case(OWNER, item)
+            before = kept.get(case["id"])
+            same = corpus_cases.same_input(before, case) and before["options"] == case["options"]
+            for target, entry in item["expect"].items():
+                if "warnings" in entry or "skip" in entry:
+                    continue
+                stated = "refuse" in entry or target in marks.get(case["id"], {})
+                entry["warnings"] = before["expect"][target]["warnings"] if same else _shown_warnings(
+                    case, target, schemas, stated)
             out.append(item)
-    ids = [c["id"] for c in out]
-    dupes = sorted({i for i in ids if ids.count(i) > 1})
-    if dupes:
-        raise SystemExit("duplicate case ids: %s" % ", ".join(dupes))
     return out
 
 
-# -- writing ---------------------------------------------------------------------------------------------------------
-
-def _databases(item):
-    if item["category"] == "schemas":
-        return SCHEMAS_DB
-    return QUERY_DB if item["db"] == "query" else FIXTURE_DB
-
-
-def _reference(item, cte, query_db=None):
-    db = _databases(item)["mssql"]
-    if item["db"] == "query":
-        db = query_db or db
-    ref, chk = cte.go("mssql", item["tsql"], item["check"], db)
-    rows = ref.get("rows") if ref["ok"] else None
-    exp_ms = {"columns": ref.get("columns") if ref["ok"] else None, "rows": rows,
-              "row_count": ref.get("row_count") if ref["ok"] else None,
-              "affected": ref.get("affected") if ref["ok"] and item["mode"] == "write" else None,
-              "check_columns": chk.get("columns") if chk and chk["ok"] else None,
-              "check_rows": chk.get("rows") if chk and chk["ok"] else None,
-              "check_row_count": chk.get("row_count") if chk and chk["ok"] else None,
-              "error": None if ref["ok"] else (ref.get("error") or "error")[:300], "truncated": False}
-    if rows is not None and len(rows) > 100:
-        exp_ms["rows"], exp_ms["truncated"] = rows[:100], True
-    return exp_ms
-
-
-def _schema(item, target, tsql_schema, cache):
-    key = (item["category"], target)
-    if key not in cache:
-        if item["category"] == "schemas":
-            doc = json.loads((CORPUS / "schema_pg_subset.json").read_text(encoding="utf-8"))
-            cache[key] = tsql_schema.build(doc) if target == "postgres" else None
-        else:
-            doc = json.loads((CORPUS / "schema_fixture.json").read_text(encoding="utf-8"))["catalogues"]["query"]
-            cache[key] = tsql_schema.build(doc[target])
-    return cache[key]
-
-
-def build_case(item, old, cte, tsql, tsql_schema, cache, query_db=None):
-    db = _databases(item)
-    same = old is not None and old["tsql"] == item["tsql"] and old.get("check") == item["check"] \
-        and old["mode"] == item["mode"] and old.get("db") == db
-    expect = {"mssql": old["expect"]["mssql"] if same else _reference(item, cte, query_db)}
-    for target in TARGETS:
-        entry = {"sql": None, "refuse": item["refuse"].get(target), "warnings": [], "known": item["known"].get(target)}
-        if item.get("known_rows", {}).get(target) is not None:
-            entry["known_rows"] = item["known_rows"][target]
-        if item["skip"].get(target):
-            entry["skip"] = item["skip"][target]
-            expect[target] = entry
-            continue
-        result = tsql.translate(item["tsql"], tsql.Context(target, item["mode"], _schema(item, target, tsql_schema,
-                                                                                         cache),
-                                                           tsql.Options(**item["options"])))
-        stated = item["warnings"].get(target)
-        entry["warnings"] = stated if stated is not None else sorted({n.id for n in result.warnings})
-        if item["golden"] and result.ok:
-            entry["sql"] = result.sql
-        expect[target] = entry
-    return {"id": item["id"], "category": item["category"], "rules": item["rules"], "probe": None,
-            "tsql": item["tsql"], "mode": item["mode"], "options": dict(item["options"]),
-            "schema": "pg_subset" if item["category"] == "schemas" else "fixture", "db": dict(db),
-            "check": item["check"], "ordered": item["ordered"], "expect": expect,
-            "proof": {"oracle": None, "postgres": None}, "proof_check": {"oracle": None, "postgres": None},
-            "note": "%s (tools/tsql_class_cases.py class %s)" % (item["note"], item["class"])}
-
-
-def write(items, query_db=None):
-    sys.path.insert(0, str(TOOL_DIR))
-    sys.path.insert(1, str(TOOL_DIR / "tests" / "engines"))
-    import check_tsql_engines as cte
-    from tsql_translator import tsql
-    from tsql_translator import tsql_schema
-    cache = {}
-    try:
-        for category in ("query", "schemas"):
-            path = CORPUS / ("%s.json" % category)
-            doc = json.loads(path.read_text(encoding="utf-8"))
-            mine = tuple("%s/%s" % (category, prefix) for prefix in PREFIXES)
-            old = {c["id"]: c for c in doc["cases"] if c["id"].startswith(mine)}
-            kept = [c for c in doc["cases"] if not c["id"].startswith(mine)]
-            new = [build_case(item, old.get(item["id"]), cte, tsql, tsql_schema, cache, query_db)
-                   for item in items if item["category"] == category]
-            # the cases of this tool stay where the first of them stood (a small diff of the corpus file)
-            at = next((i for i, c in enumerate(doc["cases"]) if c["id"].startswith(mine)), len(doc["cases"]))
-            before = sum(1 for c in doc["cases"][:at] if not c["id"].startswith(mine))
-            doc["cases"] = kept[:before] + new + kept[before:]
-            path.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-            print("%s.json: %d %s cases (%d kept references), %d other cases" % (
-                category, len(new), "/".join(p + "*" for p in PREFIXES),
-                sum(1 for c in new if c["id"] in old and old[c["id"]]["tsql"] == c["tsql"]), len(kept)))
-    finally:
-        cte.eng.close_all()
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--write", action="store_true", help="record the SQL Server references into the corpus")
-    parser.add_argument("--list", action="store_true", help="print the case ids and the T-SQL")
-    parser.add_argument("--class", dest="classes", action="append", choices=sorted(CLASSES))
-    parser.add_argument("--query-db", help="SQL Server database with the query extras for new references (the "
-                                           "private <prefix>_query of run_tsql_engines.sh --keep-dbs)")
-    args = parser.parse_args(argv)
-    if args.write and args.classes:
-        parser.error("--write takes every class (it replaces all %s cases)" % "/".join(p + "*" for p in PREFIXES))
-    items = all_cases(args.classes)
-    if args.list or not args.write:
-        for item in items:
-            print("%s  %s" % (item["id"], item["tsql"]))
-        print("%d cases" % len(items))
-    if args.write:
-        write(items, args.query_db)
-    return 0
-
-
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(corpus_cases.run(OWNER, all_cases, __doc__))

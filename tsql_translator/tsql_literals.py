@@ -18,10 +18,12 @@ L01 (a string literal in a date context) is in ``tsql_dates.py``; L02 is not a t
   Oracle (R14) and is ``DECODE('', 'hex')`` on PostgreSQL. ``CAST(0x.. AS <integer type>)`` is the integer that SQL
   Server reads (the rightmost bytes of the type size, two's complement; tinyint unsigned; ``0x`` is 0), and
   ``CAST(0x.. AS varchar(n))`` (nvarchar, char, nchar, CONVERT with style 0, 1 or 2) the text that it reads; another
-  binary value converted to text is refused.
+  binary value converted to text is refused. Next to an integer in + - * / % it is that integer; any other arithmetic,
+  and binary constants of one comparison that differ only in 0x00 bytes at the end, are refused.
 * L06 ``''``: one decision table (``L06_TABLE``, read by ``l06_decide``) for every comparison of a value with ''
   (=, <>, <, <=, >, >=, IN and NOT IN, NULLIF, BETWEEN, LIKE, simple CASE, IS NULL, ISNULL / COALESCE of a typed
-  value), by the class of the other side and the target; a combination that is not a row is refused. Constants fold
+  value), by the class of the other side and the target; a combination that is not a row is refused. A blank constant
+  in parentheses, CAST, TRIM, UPPER or LOWER is the ``''`` that it is (``l06_blank_operand``). Constants fold
   with the SQL Server rules (``'' = '   '`` TRUE, ``'PAID' <> ''`` TRUE, ``'' IS NULL`` FALSE, LEN of a blank text 0,
   a decimal constant is R25: Msg 8114), so the optional filter ``(@f = '' OR code = @f)`` and its variants are
   right; '' (and a blank-only text) against a value of a known type that is not text, also a NULL or a number
@@ -33,7 +35,7 @@ L01 (a string literal in a date context) is in ``tsql_dates.py``; L02 is not a t
   (``l06_cast_blank``; decimal and numeric are R25, time is not folded); CONVERT without a style folds the same
   way; TRY_CAST and TRY_CONVERT without a style fold the same way and give NULL for decimal and numeric. A CONVERT or
   TRY_CONVERT with a style is not folded here.
-  Oracle (stored and compared as NULL): the folds of the spec for DATALENGTH, CHARINDEX, REPLACE, TRIM, ASCII and
+  Oracle (stored and compared as NULL): the folds for DATALENGTH, CHARINDEX, TRIM, ASCII and
   UNICODE with a ``''`` argument; ``col = ''`` -> ``(LENGTH(col) > 0 AND RTRIM(col) IS NULL)``
   (three-valued logic), ``col <> ''`` -> ``NOT (..)``, ``ISNULL(x, '') = ''`` -> ``RTRIM(x) IS NULL``, ``col IN ('',
   ..)`` -> the blank test OR ``col IN (..)``, ``NULLIF(x, '')`` -> ``CASE WHEN <blank test> THEN NULL ELSE x END``,
@@ -44,9 +46,12 @@ L01 (a string literal in a date context) is in ``tsql_dates.py``; L02 is not a t
   on Oracle (a column that is not a stored column, or of a table that is not in the schema, names that row
   difference); the null-safe, NULLIF and folded forms are exact and add none; any other ``''`` left adds W01
   (``l06_warn``, run by the pipeline at the end of P8; ``l06_settle``, after the write rules, withdraws that W01
-  from a write in which no such ``''`` is left, because M02 wrote the value that SQL Server stores).
+  from a write in which no such ``''`` is left, because M02 wrote the value that SQL Server stores, and from a
+  statement whose ``''`` are all inside text comparisons that T02 wrote for a value that is never NULL).
 
 Every rule here has the ``tsql_base.Rule`` signature ``fn(node, rc) -> exp.Expr | None``.
+
+Steps P2 to P15: see ``tsql.py``.
 """
 
 import re
@@ -54,9 +59,12 @@ from decimal import Decimal, InvalidOperation
 
 from sqlglot import exp
 
-from .tsql_base import (INT_TYPES, TEXT_TYPES, UNICODE_TYPES, WARNING_VARIANTS, Rule, literal_text, set_type,
-                       str_literal, text_length)
+from . import tsql_names
+from .tsql_base import (COMPARISONS, FLIPPED, INT_TYPES, L01_DUE, TEXT_TYPES, UNICODE_TYPES, USER_NODE,
+                        WARNING_VARIANTS, Rule, _func, carry, is_assignment, literal_text, set_type, str_literal,
+                        text_length, text_units, unparen)
 from .tsql_base import owner_type as _type_of
+from .tsql_nodes import cast_parts, fn, int_value, placed
 
 DATE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
 TIMESTAMP_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?")
@@ -78,15 +86,9 @@ def typed_literal(kind, text, tsql_type=None):
     return node
 
 
-def _func(name, *args):
-    node = exp.Anonymous(this=name, expressions=list(args))
-    node.meta["tsql_raw"] = True
-    return node
-
-
 def _target_sql(node):
     """Mark ``node`` (not its children) as target SQL that a rule made: the T rules leave it alone (``tsql_shim``,
-    tsql_query._shim). Its operands keep their own marks, so the rename pass still writes the user's names."""
+    tsql_nodes._shim). Its operands keep their own marks, so the rename pass still writes the user's names."""
     node.meta["tsql_shim"] = True
     return node
 
@@ -138,7 +140,7 @@ def fits_charset(text, charset):
         return False
 
 
-NCHAR_TARGET_TYPES = ("NVARCHAR2", "NCHAR", "NCLOB")
+NATIONAL_TYPES = ("NVARCHAR2", "NCHAR", "NCLOB")
 
 
 def _partners(node):
@@ -188,9 +190,9 @@ def _nchar_partner(node, rc):
     for partner in _partners(node):
         if partner is None:
             continue
-        partner = _unparen(partner.this if isinstance(partner, exp.Alias) else partner)
+        partner = unparen(partner.this if isinstance(partner, exp.Alias) else partner)
         info = rc.column(partner)
-        if info is not None and (info.target_type or "").upper().startswith(NCHAR_TARGET_TYPES):
+        if info is not None and (info.target_type or "").upper().startswith(NATIONAL_TYPES):
             return True
     return False
 
@@ -200,7 +202,6 @@ def _misfits(text, rc):
     when the home character set is given, each database link of the statement. The character set of a link is not
     known: the translator assumes WE8MSWIN1252 or WE8ISO8859P1, so a link text fits when it is ASCII or
     U+00A0-U+00FF, the characters that both store (they differ in 0x80-0x9F: the euro sign, the typographic quotes)."""
-    from . import tsql_names
     charset = rc.options.charset
     if charset is None:
         return []
@@ -222,7 +223,7 @@ def _national_partner_kept(node, rc):
     character set cannot store): the N stays on every N'..' of that group, else Oracle raises ORA-12704 between
     the NVARCHAR2 and the VARCHAR2 literal."""
     for partner in _partners(node):
-        partner = _unparen(partner.this if isinstance(partner, exp.Alias) else partner) if partner is not None \
+        partner = unparen(partner.this if isinstance(partner, exp.Alias) else partner) if partner is not None \
             else None
         if partner is not node and isinstance(partner, exp.National) and _misfits(partner.name, rc):
             return True
@@ -240,7 +241,148 @@ def l04_nchar(node, rc):
     new.meta["tsql_national"] = True
     if node.meta_get("nid") is not None:
         new.meta["nid"] = node.meta_get("nid")
-    return set_type(new, "nvarchar(%d)" % max(len(node.name), 1))
+    carry(node, new, (L01_DUE,))
+    return set_type(new, _type_of(node).copy())
+
+
+def fit_text(text, dtype, length):
+    if not isinstance(length, int):
+        return text
+    unicode = dtype.this in UNICODE_TYPES
+    if unicode:
+        try:
+            text = text.encode("utf-16-le", "surrogatepass")[:2 * length].decode("utf-16-le")
+        except UnicodeDecodeError:
+            return None
+    else:
+        text = text[:length]
+    if dtype.this in (exp.DataType.Type.CHAR, exp.DataType.Type.NCHAR):
+        text += " " * (length - (text_units(text) if unicode else len(text)))
+    return text
+
+
+def refuse_half_pair(text, dtype, node, rc):
+    rc.refuse("R25", node=node, detail="the text '%s' as %s ends with one half of a surrogate pair, which a text of the "
+              "target cannot hold" % (text[:40], dtype.sql(dialect="tsql").lower()))
+
+
+def l04_unicode_cast(node, rc):
+    value, dtype, _, style = cast_parts(node)
+    literal = unparen(value) if dtype is not None and dtype.this in UNICODE_TYPES else None
+    text = literal_text(literal)
+    if text is None or text_units(text) == len(text) or (style is not None and int_value(style) is None):
+        return None
+    dtype = _type_of(node)
+    fitted = fit_text(text, dtype, text_length(dtype))
+    if fitted is None:
+        refuse_half_pair(text, dtype, node, rc)
+        return None
+    if fitted == text and dtype.this == exp.DataType.Type.NVARCHAR:
+        return None
+    new = literal.copy()
+    new.set("this", fitted)
+    return set_type(new, dtype.copy())
+
+
+LITERAL_BYTES = 4000
+
+
+def _literal_codec(node, rc):
+    return "utf-8" if isinstance(node, exp.National) \
+        else CHARSET_CODECS.get((rc.options.charset or "").upper(), "utf-8")
+
+
+def _literal_pieces(node, rc):
+    """The text of ``node`` cut between characters into parts that one Oracle literal holds, N'..' also in UTF-16."""
+    text, codec = literal_text(node), _literal_codec(node, rc)
+    out, start, size = [], 0, 0
+    for index, char in enumerate(text):
+        width = len(char.encode(codec, "replace"))
+        if isinstance(node, exp.National):
+            width = max(width, len(char.encode("utf-16-le", "surrogatepass")))
+        if size + width > LITERAL_BYTES:
+            out.append(text[start:index])
+            start, size = index, 0
+        size += width
+    return out + [text[start:]]
+
+
+def _whole_value(node, rc):
+    """True for a literal that is a whole item of a query that merges, compares and sorts nothing by it, or a whole
+    value written to a column that is a CLOB or NCLOB on Oracle (or is not in the schema)."""
+    item = node.parent if isinstance(node.parent, exp.Alias) else node
+    parent = item.parent
+    if isinstance(parent, exp.Select):
+        return not isinstance(parent.parent, exp.SetOperation) and not _sorts_by(parent, item) and not any(
+            parent.args.get(key) is not None for key in ("distinct", "group"))
+    column = None
+    if is_assignment(parent) and parent.expression is node:
+        column = rc.column(parent.this)
+    elif isinstance(parent, exp.Tuple) and isinstance(parent.parent, exp.Values) \
+            and isinstance(parent.parent.parent, exp.Insert):
+        target = parent.parent.parent.this
+        names = target.expressions if isinstance(target, exp.Schema) else []
+        table = rc.table(target.this if isinstance(target, exp.Schema) else target)
+        index = next(i for i, value in enumerate(parent.expressions) if value is node)
+        if table is not None and index < len(names):
+            column = table.columns.get(names[index].name.lower())
+    else:
+        return False
+    return column is None or (column.target_type or "").upper() in ("CLOB", "NCLOB")
+
+
+def _sorts_by(select, item):
+    order = select.args.get("order")
+    for key in order.expressions if order is not None else ():
+        value = key.this if isinstance(key, exp.Ordered) else key
+        if isinstance(value, exp.Literal) and not value.is_string:
+            if value.name == str(item.index + 1):
+                return True
+        elif any(column.name.lower() == item.alias.lower() for column in value.find_all(exp.Column) if not column.table):
+            return True
+    return False
+
+
+def _literal_bytes(node, rc):
+    text = literal_text(node)
+    if text is None or len(text) * 4 <= LITERAL_BYTES:
+        return 0
+    return len(text.encode(_literal_codec(node, rc), "replace"))
+
+
+def _same_place_rows(node):
+    row = node.parent
+    if not isinstance(row, exp.Tuple) or not isinstance(row.parent, exp.Values):
+        return []
+    index = next(i for i, value in enumerate(row.expressions) if value is node)
+    return [other.expressions[index] for other in row.parent.expressions
+            if other is not row and index < len(other.expressions)]
+
+
+def l04_long_literal(node, rc):
+    """L04 (Oracle, last): a text literal over 4,000 bytes (ORA-01704) as a whole value is ``TO_CLOB('..') ||
+    TO_CLOB('..')``, and the values at its place in the other rows of the VALUES are CLOB too; in another place it is
+    refused (R25)."""
+    size = _literal_bytes(node, rc)
+    if size <= LITERAL_BYTES:
+        return None
+    if not _whole_value(node, rc):
+        rc.refuse("R25", node=placed(node), detail="a text literal of %d bytes: Oracle takes 4,000 bytes in one literal "
+                  "(ORA-01704), and only a whole select item or a whole value of a CLOB column can be written in parts"
+                  % size)
+        return None
+    national = isinstance(node, exp.National)
+    call = "TO_NCLOB" if national else "TO_CLOB"
+    dtype = _type_of(node) or exp.DataType.build("varchar(max)", dialect="tsql")
+    for value in _same_place_rows(node):
+        if _literal_bytes(value, rc) <= LITERAL_BYTES and not isinstance(value, (exp.Null, exp.DPipe)):
+            value.replace(set_type(fn(call, value.copy()), dtype.copy()))
+    parts = [fn(call, type(node)(**{**node.args, "this": piece})) for piece in _literal_pieces(node, rc)]
+    chain = parts[0]
+    for part in parts[1:]:
+        chain = exp.DPipe(this=chain, expression=part)
+    chain.meta["tsql_raw"] = True
+    return set_type(chain, dtype.copy())
 
 
 def code_page_misfits(text):
@@ -263,24 +405,29 @@ def l04_code_page(node, rc):
     if not node.is_string or node.meta_get("tsql_national") or node.meta_get("nid") is None \
             or node.meta_get("tsql_rule_made"):
         return None
-    misfits = code_page_misfits(node.name)
+    refuse_code_page(node.name, node, rc)
+    return None
+
+
+def refuse_code_page(text, node, rc):
+    misfits = code_page_misfits(text)
     if misfits:
         rc.refuse("R25", node=node, detail="the varchar literal '%s' has characters outside code page 1252 (%s): SQL "
                   "Server reads them as best-fit characters or '?'; write N'..'" % (
-                      node.name[:40], ", ".join("U+%04X" % ord(ch) for ch in misfits[:4])))
-    return None
+                      text[:40], ", ".join("U+%04X" % ord(ch) for ch in misfits[:4])))
 
 
 # -- L05 ----------------------------------------------------------------------------------------------------------
 
 # CAST(0x.. AS <integer type>): SQL Server reads the rightmost bytes of the type size, big-endian, two's complement
-# (tinyint unsigned); 0x is 0 (measured on SQL Server 2022: 0x0102030405 AS INT = 33752069, 0xFFFF AS smallint = -1)
+# (tinyint unsigned); a shorter value gets 0x00 bytes on its left (0xFF AS int is 255); 0x is 0 (measured on SQL Server
+# 2022: 0x0102030405 AS INT = 33752069, 0xFFFF AS smallint = -1)
 INT_BYTES = {exp.DataType.Type.TINYINT: (1, False), exp.DataType.Type.UTINYINT: (1, False),
              exp.DataType.Type.SMALLINT: (2, True), exp.DataType.Type.INT: (4, True),
              exp.DataType.Type.BIGINT: (8, True)}
 
 
-def _hex_text(node):
+def hex_text(node):
     """The hex digits of a binary literal (``0x`` alone: ''), or None."""
     if isinstance(node, exp.HexString):
         return node.name or "" if HEX_TEXT.fullmatch(node.name or "") else None
@@ -290,45 +437,40 @@ def _hex_text(node):
     return None
 
 
-def _cast_parts(node):
-    """(value, target type) of CAST(value AS type) or CONVERT(type, value) without a style, else (None, None)."""
-    if isinstance(node, exp.Cast) and isinstance(node.to, exp.DataType):
-        return node.this, node.to
-    if isinstance(node, exp.Convert) and isinstance(node.this, exp.DataType) and node.args.get("style") is None:
-        return node.expression, node.this
-    return None, None
+def _hex_bytes(text):
+    """The bytes of the hex digits of a binary literal: SQL Server reads 0xABC as 0x0ABC."""
+    return bytes.fromhex(text if len(text) % 2 == 0 else "0" + text)
 
 
-TEXT_CAST_TYPES = {exp.DataType.Type.VARCHAR, exp.DataType.Type.CHAR, exp.DataType.Type.NVARCHAR,
-                   exp.DataType.Type.NCHAR, exp.DataType.Type.TEXT}
+HEX_VALUE = "tsql_hex"  # meta: the hex digits of a binary literal; rc.data: the statement has one
 BINARY_TYPES = {exp.DataType.Type.VARBINARY, exp.DataType.Type.BINARY}
 
 
 def _int_cast(node):
     """True when ``node`` is the value of a CAST / CONVERT that l05_hex_int or l05_hex_text reads whole."""
-    parent = node.parent
-    if isinstance(parent, exp.Convert) and isinstance(parent.this, exp.DataType) and parent.expression is node:
-        kind = parent.this.this
-        return (kind in INT_BYTES and parent.args.get("style") is None) or kind in TEXT_CAST_TYPES
-    value, dtype = _cast_parts(parent)
-    return value is node and (dtype.this in INT_BYTES or dtype.this in TEXT_CAST_TYPES)
+    value, dtype, _, style = cast_parts(node.parent)
+    return value is node and dtype is not None and (dtype.this in INT_BYTES and style is None
+                                                    or dtype.this in TEXT_TYPES)
 
 
 def l05_hex_int(node, rc):
     """``CAST(0x.. AS <integer type>)`` (or CONVERT) -> the integer literal that SQL Server reads."""
-    value, dtype = _cast_parts(node)
-    text = _hex_text(value) if value is not None else None
+    value, dtype, _, style = cast_parts(node)
+    text = hex_text(value) if value is not None and dtype is not None and style is None else None
     if text is None or dtype.this not in INT_BYTES:
         return None
+    return hex_integer(text, dtype)
+
+
+def hex_integer(text, dtype):
     size, signed = INT_BYTES[dtype.this]
-    data = bytes.fromhex(text if len(text) % 2 == 0 else "0" + text)[-size:]
-    value = int.from_bytes(data, "big", signed=signed) if data else 0
+    value = int.from_bytes(_hex_bytes(text)[-size:].rjust(size, b"\x00"), "big", signed=signed)
     new = exp.Literal.number(abs(value))
     return set_type(exp.Neg(this=new) if value < 0 else new, dtype.copy())
 
 
 def _bytes_text(data, unicode):
-    """The text that SQL Server reads from the bytes (style 0): varchar code page 1252 (the collation of the probe;
+    """The text that SQL Server reads from the bytes (style 0): varchar code page 1252 (the default collation;
     0x81, 0x8D, 0x8F, 0x90 and 0x9D are U+0081 ..), nvarchar UTF-16LE (an odd last byte gets 0x00); None for a
     control character or a lone surrogate (the literal could not carry it)."""
     if unicode:
@@ -345,46 +487,46 @@ def _bytes_text(data, unicode):
     return text
 
 
+def hex_as_text(value, dtype, default, rc, node, style=None):
+    """The text that the binary literal ``value`` gives in the text type ``dtype`` (``default`` characters without a
+    length), or None after the refusal of a control character or a half of a surrogate pair at ``node``."""
+    data = _hex_bytes(hex_text(value))
+    length = text_length(dtype) or default
+    if style in ("1", "2"):
+        text = ("0x" if style == "1" else "") + data.hex().upper()
+    else:
+        unicode = dtype.this in UNICODE_TYPES
+        text = _bytes_text(data[:2 * length] if unicode and isinstance(length, int) else data, unicode)
+        if text is None:
+            rc.refuse("R25", node=node, detail="%s as text holds a control character%s" % (
+                value.sql(dialect="tsql"), " or one half of a surrogate pair" if unicode else ""))
+            return None
+    return fit_text(text, dtype, length)
+
+
 def l05_hex_text(node, rc):
     """``CAST(0x.. AS varchar(n))``, nvarchar, char, nchar, and ``CONVERT(type, 0x.. [, style])``: the text that SQL
     Server gives (measured on SQL Server 2022: 0x41 -> 'A', 0x80 -> the euro sign, 0x4100 as nvarchar -> 'A',
     varchar without a length keeps 30 bytes, char pads; style 1 '0x41', style 2 '41'). HEXTORAW and DECODE give the
     hex digits or the bytes instead. CAST to text (Msg 529), another style, a control character and any other
     binary value cast to text are refused (R25)."""
-    value, dtype = _cast_parts(node)
-    if isinstance(node, exp.Convert) and isinstance(node.this, exp.DataType):
-        value, dtype = node.expression, node.this
-    if value is None or dtype is None or dtype.this not in TEXT_CAST_TYPES:
+    value, dtype, _, style = cast_parts(node)
+    if value is None or dtype is None or dtype.this not in TEXT_TYPES:
         return None
-    hex_text = _hex_text(value)
-    if hex_text is None:
+    if hex_text(value) is None:
         if _type_of(value) is not None and _type_of(value).this in BINARY_TYPES:
             rc.refuse("R25", node=node, detail="a binary value converted to text: SQL Server reads its bytes in the "
                                                "code page of the collation; write the text")
         return None
-    style = node.args.get("style") if isinstance(node, exp.Convert) else None
     style = None if style is None else style.name if isinstance(style, exp.Literal) else "?"
     if dtype.this == exp.DataType.Type.TEXT or style not in (None, "0", "1", "2"):
         rc.refuse("R25", node=node, detail="this binary to text conversion is not translated (SQL Server: %s)"
                   % ("Msg 529" if dtype.this == exp.DataType.Type.TEXT else "style %s" % style))
         return None
-    unicode = dtype.this in (exp.DataType.Type.NVARCHAR, exp.DataType.Type.NCHAR)
-    data = bytes.fromhex(hex_text if len(hex_text) % 2 == 0 else "0" + hex_text)
-    if style in ("1", "2"):
-        text = ("0x" if style == "1" else "") + data.hex().upper()
-    else:
-        text = _bytes_text(data, unicode)
-        if text is None:
-            rc.refuse("R25", node=node, detail="%s as text holds a control character" % value.sql(dialect="tsql"))
-            return None
-    length = text_length(dtype)
-    if length is None:
-        length = 30  # CAST / CONVERT without a length
-    if isinstance(length, int):
-        text = text[:length]
-        if dtype.this in (exp.DataType.Type.CHAR, exp.DataType.Type.NCHAR):
-            text = text.ljust(length)
-    if unicode:
+    text = hex_as_text(value, dtype, 30, rc, node, style)
+    if text is None:
+        return None
+    if dtype.this in (exp.DataType.Type.NVARCHAR, exp.DataType.Type.NCHAR):
         national = exp.National(this=text)
         new = l04_nchar(national, rc) or national
     else:
@@ -392,18 +534,63 @@ def l05_hex_text(node, rc):
     return set_type(new, dtype.copy())
 
 
+def _with_position(new, node):
+    """``new``, made from the user's ``node``, with the position of ``node`` for the refusals of the later rules."""
+    first = next((n for n in node.walk() if n.meta_get(USER_NODE) and n.meta_get("line") is not None), None)
+    if first is not None:
+        for key in (USER_NODE, "line", "col"):
+            new.meta[key] = first.meta_get(key)
+    return new
+
+
+HEX_ARITHMETIC = (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Mod, exp.Neg)
+
+
+def _hex_arithmetic(node, text, rc):
+    """R25 for a binary literal as an operand of + - * / % whose other operand is no integer: SQL Server converts it to
+    the type of the other operand, and + of two binary values joins them; the targets have no such operator for
+    bytes."""
+    operator = node.parent
+    while isinstance(operator, exp.Paren):
+        operator = operator.parent
+    if not isinstance(operator, HEX_ARITHMETIC):
+        return False
+    rc.refuse("R25", node=node, detail="the binary literal %s in arithmetic: SQL Server converts it to the type of the "
+              "other operand, or joins two binary values; CAST it to an integer type" % ("0x" + text)[:40])
+    return True
+
+
+def _integer_operand(node):
+    """The integer type of the other operand of ``node`` in + - * / %, or None."""
+    operator = node.parent
+    while isinstance(operator, exp.Paren):
+        node, operator = operator, operator.parent
+    if not isinstance(operator, HEX_ARITHMETIC) or isinstance(operator, exp.Neg):
+        return None
+    dtype = _type_of(operator.expression if operator.this is node else operator.this)
+    return dtype if dtype is not None and dtype.this in INT_BYTES else None
+
+
 def l05_hex(node, rc):
     text = node.name or ""
     if not HEX_TEXT.fullmatch(text) or _int_cast(node):
         return None
+    integer = _integer_operand(node)
+    if integer is not None:
+        return hex_integer(text, integer)
+    if _hex_arithmetic(node, text, rc):
+        return None
+    text = _hex_bytes(text).hex().upper()
     if rc.oracle:
         if text == "":
             rc.refuse("R14", node=node)
             return None
-        new = _func("HEXTORAW", exp.Literal.string(text.upper()))
+        new = _func("HEXTORAW", exp.Literal.string(text))
     else:
-        new = _func("DECODE", exp.Literal.string(text.upper()), exp.Literal.string("hex"))
-    return set_type(new, "varbinary(max)")
+        new = _func("DECODE", exp.Literal.string(text), exp.Literal.string("hex"))
+    new.meta[HEX_VALUE] = text
+    rc.data[HEX_VALUE] = True
+    return set_type(_with_position(new, node), "varbinary(max)")
 
 
 def l05_empty_hex(node, rc):
@@ -412,6 +599,8 @@ def l05_empty_hex(node, rc):
         return None
     if _int_cast(node):
         return None  # l05_hex_int reads CAST(0x AS int) as 0
+    if _hex_arithmetic(node, "", rc):
+        return None
     if rc.oracle:
         rc.refuse("R14", node=node)
         return None
@@ -425,7 +614,8 @@ def _empty(node):
 
 
 def l06_fold(node, rc):
-    """Calls with a '' literal argument on Oracle (spec L06 list)."""
+    """Calls with a '' literal argument on Oracle (the L06 list). S07 reads the '' pattern of REPLACE after it has
+    tested the replacement for NULL."""
     if isinstance(node, exp.Length) and _empty(node.this):
         return set_type(exp.Literal.number(0), "int")
     if isinstance(node, exp.Anonymous) and (node.meta_get("tsql") or node.name.upper()) == "DATALENGTH" \
@@ -436,7 +626,9 @@ def l06_fold(node, rc):
         return set_type(exp.Case(ifs=[exp.If(this=exp.Is(this=subject.copy(), expression=exp.Null()),
                                              true=exp.Null())], default=exp.Literal.number(0)), "int")
     if isinstance(node, exp.Replace) and _empty(node.args.get("expression")):
-        return node.this.copy()
+        _exact([node.args["expression"]])
+        rc.applied("L06")
+        return None
     if isinstance(node, exp.Trim) and _empty(node.args.get("expression")):
         return node.this.copy()
     if isinstance(node, (exp.Ascii, exp.Unicode)) and _empty(node.this):
@@ -444,49 +636,41 @@ def l06_fold(node, rc):
     return None
 
 
-CAST_ZERO_TYPES = {exp.DataType.Type.INT, exp.DataType.Type.BIGINT, exp.DataType.Type.SMALLINT,
-                   exp.DataType.Type.TINYINT, exp.DataType.Type.UTINYINT, exp.DataType.Type.FLOAT,
-                   exp.DataType.Type.DOUBLE, exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY,
-                   exp.DataType.Type.BIT}
-
-
 def l06_cast_blank(node, rc):
     """``CAST('' AS <type>)`` and a blank-only text (both targets; SQL Server 2022, measured): 0 for the integer types,
     float, real and bit (FALSE, a boolean, for bit on PostgreSQL), 0.0000 for money and smallmoney (the 4 decimals that
-    SQL Server shows: PostgreSQL showed 0, finish 1c), 1900-01-01 for date, datetime, datetime2 and smalldatetime; decimal and
-    numeric raise Msg 8114 (R25). Oracle reads '' as NULL and PostgreSQL raises an error for these casts.
+    SQL Server shows: PostgreSQL showed 0), 1900-01-01 for date, datetime, datetime2 and smalldatetime; decimal
+    and numeric raise Msg 8114 (R25). Oracle reads '' as NULL and PostgreSQL raises an error for these casts.
     TRY_CAST and TRY_CONVERT (``exp.TryCast``, a subclass of ``exp.Cast``) give the same values where CAST folds, and
     NULL where CAST raises (decimal, numeric: ``CAST(NULL AS <type>)``; SQL Server 2022, measured)."""
     if isinstance(node, exp.Convert) and isinstance(node.this, exp.DataType) and node.args.get("style") is None:
         # CONVERT(type, '') and TRY_CONVERT(type, '') without a style read the text as CAST and TRY_CAST do
         node = (exp.TryCast if node.args.get("safe") else exp.Cast)(this=node.expression.copy(), to=node.this.copy())
-    if not isinstance(node, exp.Cast) or not _blank(_unparen(node.this)):
+    if not isinstance(node, exp.Cast) or not _blank(unparen(node.this)):
         return None
-    kind = node.to.this
-    if isinstance(node, exp.TryCast) and kind == exp.DataType.Type.DECIMAL:
-        rc.applied("L06")
-        return set_type(exp.Cast(this=exp.Null(), to=node.to.copy()), node.to.copy())
-    if kind in CAST_ZERO_TYPES:
-        rc.applied("L06")
-        dtype = node.to.copy()
-        value = exp.Literal.number("0.0000" if kind in (exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY) else 0)
-        if kind in (exp.DataType.Type.FLOAT, exp.DataType.Type.DOUBLE):
-            # a float 0 (PostgreSQL would divide an integer 0 as an integer)
-            return set_type(exp.Cast(this=value, to=exp.DataType.build("DOUBLE")), dtype)
-        if kind == exp.DataType.Type.BIT and rc.postgres:
-            return set_type(exp.false(), dtype)
-        return set_type(value, dtype)
-    if kind == exp.DataType.Type.DATE:
-        rc.applied("L06")
-        return typed_literal("DATE", "1900-01-01", "date")
-    if kind in (exp.DataType.Type.DATETIME, exp.DataType.Type.DATETIME2, exp.DataType.Type.SMALLDATETIME):
-        rc.applied("L06")
-        return typed_literal("TIMESTAMP", "1900-01-01 00:00:00", "datetime")
-    if kind == exp.DataType.Type.DECIMAL:
+    dtype = node.to.copy()
+    cls = TYPED_CLASSES.get(dtype.this)
+    if cls == "decimal":
+        if isinstance(node, exp.TryCast):
+            rc.applied("L06")
+            return set_type(exp.Cast(this=exp.Null(), to=dtype), dtype.copy())
         rc.refuse("R25", node=node, detail="%s, for CAST('' AS %s)" % (L06_REASONS["decimal"],
-                                                                       node.to.sql(dialect="tsql").lower()))
-    return None
-
+                                                                       dtype.sql(dialect="tsql").lower()))
+        return None
+    value = blank_value(dtype)
+    if value is None:
+        return None
+    rc.applied("L06")
+    if cls in ("date", "datetime"):
+        return value
+    if cls == "money":
+        value = exp.Literal.number("0.0000")
+    elif cls == "float":
+        # a float 0 (PostgreSQL would divide an integer 0 as an integer)
+        value = exp.Cast(this=value, to=exp.DataType.build("DOUBLE"))
+    elif cls == "bit" and rc.postgres:
+        value = exp.false()
+    return set_type(value, dtype)
 
 
 def _blank(node):
@@ -495,16 +679,78 @@ def _blank(node):
     return text is not None and text.strip(" ") == ""
 
 
-def _unparen(node):
-    while isinstance(node, exp.Paren):
-        node = node.this
-    return node
+OPERAND_ARGUMENTS = (exp.Length, exp.StrPosition, exp.Replace, exp.Ascii, exp.Unicode, exp.Coalesce)
+
+
+def _constant_text(node):
+    """(text, True for N'..') of a text literal, also in parentheses, in CAST or CONVERT to a character type and in
+    LTRIM, RTRIM, TRIM, UPPER and LOWER (these five for a blank text only), as SQL Server computes it, else None."""
+    if isinstance(node, exp.Paren):
+        return _constant_text(node.this)
+    if literal_text(node) is not None:
+        return literal_text(node), isinstance(node, exp.National) or bool(node.meta_get("tsql_national"))
+    if isinstance(node, (exp.Upper, exp.Lower)) or (isinstance(node, exp.Trim) and node.args.get("expression") is None):
+        found = _constant_text(node.this)
+        if found is None or found[0].strip(" "):
+            return None
+        return ("", found[1]) if isinstance(node, exp.Trim) else found
+    value, dtype, _, style = cast_parts(node)
+    if value is None or dtype is None or style is not None or dtype.this not in TEXT_TYPES:
+        return None
+    found = _constant_text(value)
+    if found is None:
+        return None
+    length = text_length(dtype) or 30
+    text = found[0] if length == "max" else found[0][:length]
+    if dtype.this in (exp.DataType.Type.CHAR, exp.DataType.Type.NCHAR):
+        text = text.ljust(length)
+    return text, dtype.this in UNICODE_TYPES
+
+
+def _blank_value(node):
+    found = _constant_text(node)
+    return found is not None and not found[0].strip(" ")
+
+
+def l06_blank_operand(node, rc):
+    """A blank text constant that is not written as a literal (``('')``, a variable folded to it, ``LTRIM('')``,
+    ``CAST('' AS varchar(10))``) is that literal, with the type of the constant, as an operand of a comparison, so that
+    every entry point of the L06 table sees it. As an argument of a function or of ISNULL / COALESCE, which keeps its
+    type, only the parentheses go."""
+    parent = node.parent
+    if isinstance(parent, exp.If):
+        operand = node.arg_key == "this" and isinstance(parent.parent, exp.Case) and parent.parent.this is not None
+    elif isinstance(parent, exp.In):
+        operand = not isinstance(parent.parent, exp.Pivot)
+    elif isinstance(parent, exp.Case):
+        operand = node.arg_key == "this"
+    else:
+        operand = isinstance(parent, COMPARISONS + (exp.Nullif, exp.Between, exp.Is, exp.Like)) \
+            and not is_assignment(parent)
+    if not operand and not (isinstance(node, exp.Paren) and isinstance(parent, OPERAND_ARGUMENTS)):
+        return None
+    found = _constant_text(node if operand else unparen(node))
+    if found is None or found[0].strip(" ") or (not operand and literal_text(unparen(node)) is None):
+        return None
+    text, national = found
+    rc.applied("L06")
+    new = _as_text(exp.Literal.string(text), _type_of(node),
+                   "%s(%d)" % ("nvarchar" if national else "varchar", max(len(text), 1)))
+    if national:
+        new.meta["tsql_national"] = True
+    return _with_position(new, node)
+
+
+def _as_text(node, dtype, default=None):
+    if dtype is not None and dtype.this in TEXT_TYPES:
+        return set_type(node, dtype.copy())
+    return node if default is None else set_type(node, default)
 
 
 def _null_constant(node):
     """NULL or CAST(NULL AS ..): compared with '' it is UNKNOWN on SQL Server and on both targets."""
-    node = _unparen(node)
-    return isinstance(node, exp.Null) or (isinstance(node, exp.Cast) and isinstance(_unparen(node.this), exp.Null))
+    node = unparen(node)
+    return isinstance(node, exp.Null) or (isinstance(node, exp.Cast) and isinstance(unparen(node.this), exp.Null))
 
 
 def _exact(empties):
@@ -515,10 +761,6 @@ def _exact(empties):
 
 
 # -- L06 constant folds (both targets) ----------------------------------------------------------------------------
-
-COMPARE_OPS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
-FLIPPED = {exp.EQ: exp.EQ, exp.NEQ: exp.NEQ, exp.GT: exp.LT, exp.GTE: exp.LTE, exp.LT: exp.GT, exp.LTE: exp.GTE}
-
 
 def _truth(value):
     """TRUE or FALSE as a condition that both targets read (Oracle 19c SQL has no boolean literal)."""
@@ -532,9 +774,9 @@ def _holds(op, order):
 
 def _number_constant(node):
     """(value, kind) of a number literal or its negation (kind "int", "decimal" or "float"), else None."""
-    node = _unparen(node)
+    node = unparen(node)
     negative = isinstance(node, exp.Neg)
-    node = _unparen(node.this) if negative else node
+    node = unparen(node.this) if negative else node
     if not isinstance(node, exp.Literal) or node.is_string:
         return None
     text = node.name or ""
@@ -574,7 +816,7 @@ def _blank_subject(node):
         elif isinstance(node, exp.Replace) and _blank(node.args.get("expression")) \
                 and literal_text(node.args.get("expression")) != "" and _blank(node.args.get("replacement")):
             node = node.this
-        elif isinstance(node, exp.Coalesce) and len(node.expressions) == 1 and _blank(node.expressions[0]):
+        elif isinstance(node, exp.Coalesce) and len(node.expressions) == 1 and _blank_value(node.expressions[0]):
             null_safe = True
             node = node.this
         else:
@@ -585,7 +827,7 @@ def _blank_test(subject, null_safe):
     """The Oracle condition that is TRUE where SQL Server finds ``subject = ''``: TRUE for a blank value, FALSE for
     another value, and for NULL UNKNOWN (null_safe: TRUE). Oracle has no '' value: RTRIM of a blank value is NULL.
     In the null-safe test NULL and '' give the same result, so the subject is marked ``tsql_l06_blank_safe``: the W01
-    of a string function that can return '' (tsql_expr.w01_text_data) does not apply to it."""
+    of a string function that can return '' (tsql_strings.w01_text_data) does not apply to it."""
     if null_safe:
         safe = subject.copy()
         safe.meta["tsql_l06_blank_safe"] = True
@@ -609,7 +851,7 @@ def _untyped_column(subject, rc):
     if select is None:
         return True
     sources = []
-    from_ = select.args.get("from_") or select.args.get("from")
+    from_ = select.args.get("from_")
     if from_ is not None:
         sources.append(from_.this)
     sources += [j.this for j in select.args.get("joins") or ()]
@@ -628,19 +870,13 @@ def _typed_empty(dtype, node, rc):
     """'' converted to the non-text type of the other side, as SQL Server converts it (measured on SQL Server 2022):
     an integer, money, float or bit 0, a date 1900-01-01; another type is refused (decimal raises Msg 8114 on SQL
     Server; time, uniqueidentifier and the others are not proved)."""
-    kind = dtype.this
-    if kind in INT_TYPES:
-        return set_type(exp.Literal.number(0), "int")
-    if kind in (exp.DataType.Type.MONEY, exp.DataType.Type.SMALLMONEY, exp.DataType.Type.FLOAT,
-                exp.DataType.Type.DOUBLE, exp.DataType.Type.BIT, exp.DataType.Type.BOOLEAN):
-        return set_type(exp.Literal.number(0), dtype.copy())
-    if kind == exp.DataType.Type.DATE:
-        return typed_literal("DATE", "1900-01-01", "date")
-    if kind in (exp.DataType.Type.DATETIME, exp.DataType.Type.DATETIME2, exp.DataType.Type.SMALLDATETIME):
-        return typed_literal("TIMESTAMP", "1900-01-01 00:00:00", "datetime")
-    rc.refuse("R25", node=node, detail="'' with a %s value has no proved translation; use a value of that type"
-              % dtype.sql(dialect="tsql").lower())
-    return None
+    value = blank_value(dtype)
+    if value is None:
+        rc.refuse("R25", node=node, detail="'' with a %s value has no proved translation; use a value of that type"
+                  % dtype.sql(dialect="tsql").lower())
+        return None
+    cls = TYPED_CLASSES[dtype.this]
+    return value if cls in ("date", "datetime") else set_type(value, "int" if cls == "int" else dtype.copy())
 
 
 def _typed_side(node):
@@ -675,7 +911,7 @@ def _replace_typed(empties, dtype, node, rc):
 # column (nchar and nvarchar apart for LIKE); another text expression.
 # PostgreSQL stores '' as a value: its text cells keep the comparison (the trailing blanks of SQL Server belong to
 # T02) except the ordering forms (control characters sort below the blank on SQL Server: the C
-# collation gives that order). tools/tsql_matrix_cases.py makes the finish cases of every row.
+# collation gives that order). tools/tsql_matrix_cases.py makes the cases of every row.
 L06_REASONS = {
     "decimal": "SQL Server raises an error here (Msg 8114: error converting data type varchar to numeric)",
     "bit": "SQL Server reads '' as bit 0 here, but a bit column is boolean on PostgreSQL; write 0 or 1 in the "
@@ -693,6 +929,17 @@ TYPED_CLASSES = {exp.DataType.Type.INT: "int", exp.DataType.Type.BIGINT: "int", 
                  exp.DataType.Type.DOUBLE: "float", exp.DataType.Type.BIT: "bit", exp.DataType.Type.BOOLEAN: "bit",
                  exp.DataType.Type.DATE: "date", exp.DataType.Type.DATETIME: "datetime",
                  exp.DataType.Type.DATETIME2: "datetime", exp.DataType.Type.SMALLDATETIME: "datetime"}
+
+
+def blank_value(dtype):
+    """The value that SQL Server gives '' in the type ``dtype``: 0 for a number or a bit, 1900-01-01 for a date type;
+    None for a type that raises an error (decimal) or whose value is not proved."""
+    cls = TYPED_CLASSES.get(dtype.this)
+    if cls == "date":
+        return typed_literal("DATE", "1900-01-01", "date")
+    if cls == "datetime":
+        return typed_literal("TIMESTAMP", "1900-01-01 00:00:00", "datetime")
+    return exp.Literal.number(0) if cls in ("int", "money", "float", "bit") else None
 
 
 def _l06_table():
@@ -740,8 +987,6 @@ def _l06_table():
                 form = expression
             if shape == "like" and cls in ("null_safe", "expression"):
                 form = like
-            if shape == "between" and cls == "null_safe":
-                form = unproved  # the other bound would compare NULL (Oracle reads ISNULL(x, '') as NULL)
             table[(cls, shape)] = both(form, pg)
     return table
 
@@ -753,7 +998,7 @@ def _l06_type(side):
     """The known type of the side that is not text, as SQL Server types it, or None. ISNULL(x, '') and COALESCE(x,
     '') have the type of x (ISNULL: the first argument; COALESCE: the type of higher precedence than varchar), also
     when x is a NULL or a constant of that type (the annotated type can be the target type of x)."""
-    bare = _unparen(side)
+    bare = unparen(side)
     kind = _user_number(bare)
     if kind is not None:
         return exp.DataType.build({"int": "INT", "decimal": "DECIMAL", "float": "FLOAT", "money": "MONEY"}[kind],
@@ -782,7 +1027,7 @@ def _user_number(bare):
     number = _number_constant(bare)
     if number is None or bare.meta_get("tsql_type"):
         return None
-    inner = _unparen(bare.this) if isinstance(_unparen(bare), exp.Neg) else _unparen(bare)
+    inner = unparen(bare.this) if isinstance(unparen(bare), exp.Neg) else unparen(bare)
     if inner.meta_get("tsql_money"):
         return "money"  # $2.5 (B08 marks it): '' is money 0 there
     value, kind = number
@@ -794,7 +1039,7 @@ def _l06_class(side):
     or a number constant of a known type that is not text (a variable folded to 0 or to CAST(NULL AS int), a number
     literal, CAST(NULL AS date)) is in the row of that type, as SQL Server converts the '' to it; "null" and
     "constant" are an untyped or text NULL and a text or untyped number constant."""
-    bare = _unparen(side)
+    bare = unparen(side)
     dtype = _l06_type(side)
     if dtype is not None:
         return TYPED_CLASSES.get(dtype.this, "other_typed")
@@ -803,7 +1048,7 @@ def _l06_class(side):
     if literal_text(bare) is not None:
         return "constant"
     subject, null_safe = _blank_subject(side)
-    if literal_text(_unparen(subject)) is not None or (null_safe and _null_constant(subject)):
+    if literal_text(unparen(subject)) is not None or (null_safe and _null_constant(subject)):
         return "constant_idiom"
     if _null_constant(subject):
         return "null"
@@ -819,18 +1064,18 @@ def _bit_as_integer(side):
     """True for a bit value that V01 writes as an integer (the 1 or 0 of a bit literal or variable, CAST(NULL AS INT),
     the bit CASE with THEN 1 / THEN 0, also in the inline view of a guarded value and inside ISNULL(x, '')); a bit
     column or query value is a boolean on PostgreSQL."""
-    bare = _unparen(side)
+    bare = unparen(side)
     if isinstance(bare, exp.Coalesce):
-        bare = _unparen(bare.this)
+        bare = unparen(bare.this)
     if isinstance(bare, exp.Subquery) and isinstance(bare.this, exp.Select) and len(bare.this.expressions) == 1:
         return _bit_as_integer(bare.this.expressions[0].unalias())
     if _number_constant(bare) is not None:
         return True
-    if isinstance(bare, exp.Cast) and isinstance(_unparen(bare.this), exp.Null):
+    if isinstance(bare, exp.Cast) and isinstance(unparen(bare.this), exp.Null):
         return bare.to.this in INT_TYPES
     if isinstance(bare, exp.Case) and bare.this is None:
         values = [i.args.get("true") for i in bare.args.get("ifs") or ()] + [bare.args.get("default")]
-        return all(v is None or isinstance(_unparen(v), exp.Null) or _number_constant(v) is not None for v in values)
+        return all(v is None or isinstance(unparen(v), exp.Null) or _number_constant(v) is not None for v in values)
     return False
 
 
@@ -880,7 +1125,7 @@ def _fold_compare(node, rc):
     """A comparison of two text constants with a blank-only text, folded with the SQL Server rules: ``'' = '   '``
     and ``'' = ''`` are TRUE and ``'PAID' <> ''`` is TRUE. Oracle reads '' as NULL (UNKNOWN), PostgreSQL compares ''
     and '   ' as different texts. A number constant is in its typed row (the blank text is its 0, or Msg 8114)."""
-    left, right = _unparen(node.this), _unparen(node.expression)
+    left, right = unparen(node.this), unparen(node.expression)
     op = type(node)
     ltext, rtext = literal_text(left), literal_text(right)
     if ltext is None or rtext is None or not (_blank(left) or _blank(right)):
@@ -895,15 +1140,17 @@ def l06_compare(node, rc):
     if isinstance(node.parent, exp.Update) and node.arg_key == "expressions":
         return None
     left, right = node.this, node.expression
-    lconst = literal_text(_unparen(left)) is not None or _number_constant(left) is not None
-    rconst = literal_text(_unparen(right)) is not None or _number_constant(right) is not None
+    if isinstance(left, (exp.Any, exp.All)) or isinstance(right, (exp.Any, exp.All)):
+        return None
+    lconst = literal_text(unparen(left)) is not None or _number_constant(left) is not None
+    rconst = literal_text(unparen(right)) is not None or _number_constant(right) is not None
     if lconst and rconst:
-        if not (_blank(_unparen(left)) or _blank(_unparen(right))):
+        if not (_blank(unparen(left)) or _blank(unparen(right))):
             return None
-        side, blank = (left, right) if _blank(_unparen(right)) else (right, left)
+        side, blank = (left, right) if _blank(unparen(right)) else (right, left)
         cls, form = l06_decide(side, _shape_of(type(node)), rc, node=node)
         if form == "typed_value":
-            _replace_typed([_unparen(blank)], _l06_type(side), node, rc)
+            _replace_typed([unparen(blank)], _l06_type(side), node, rc)
             return None
         return _fold_compare(node, rc) if form == "fold" else None
     if _blanks_for(left, [right]) and not isinstance(left, exp.Literal):
@@ -927,7 +1174,7 @@ def _apply_compare(form, node, side, empty, op, rc):
         return None
     if form == "fold_blankness":
         subject, null_safe = _blank_subject(side)
-        blank = _null_constant(subject) or _blank(_unparen(subject))
+        blank = _null_constant(subject) or _blank(unparen(subject))
         rc.applied("L06")
         return _truth(blank if op is exp.EQ else not blank)
     if form == "blank_test":
@@ -984,9 +1231,9 @@ def l06_in(node, rc):
     side = node.this
     cls = _l06_class(side)
     if cls == "constant":
-        if not any(_blank(i) for i in items) and literal_text(_unparen(side)) is None:
+        if not any(_blank(i) for i in items) and literal_text(unparen(side)) is None:
             return None
-        if not any(_blank(i) for i in items) and (literal_text(_unparen(side)) or "").strip(" "):
+        if not any(_blank(i) for i in items) and (literal_text(unparen(side)) or "").strip(" "):
             return None
         l06_decide(side, "in", rc, node=node)
         return _in_constants(node, rc)
@@ -1013,7 +1260,7 @@ def l06_in(node, rc):
         rest.set("expressions", others)
         if null_safe:
             _exact(list(rest.find_all(exp.Literal)))  # the '' of ISNULL(x, '') in the copy keeps its result
-            if all((literal_text(_unparen(i)) or "").strip(" ") for i in others):
+            if all((literal_text(unparen(i)) or "").strip(" ") for i in others):
                 # only non-blank texts are left: '' and NULL of the subject both miss them, so the copy of the subject
                 # is blank-safe too (no W01 of a string function that can return '')
                 inner, _ = _blank_subject(rest.this)
@@ -1025,15 +1272,19 @@ def l06_in(node, rc):
 
 def _in_constants(node, rc):
     items = node.expressions or []
-    subject = _unparen(node.this)
+    subject = unparen(node.this)
     text = literal_text(subject)
     if text is None:
         return None
     blanks = [i for i in items if _blank(i)]
     if not text.strip(" "):
-        if any(literal_text(i) is None for i in items):
-            rc.refuse("R25", node=node, detail="'' IN a list that is not all texts: write the comparisons with OR")
-            return None
+        values = [i for i in items if literal_text(i) is None]
+        if values and not blanks:
+            if rc.postgres:
+                return None
+            comparisons = [exp.EQ(this=subject.copy(), expression=value.copy()) for value in values]
+            rc.applied("L06")
+            return set_type(exp.Paren(this=exp.or_(*(l06_compare(c, rc) or c for c in comparisons))), "bit")
         rc.applied("L06")
         return _truth(bool(blanks))
     if not blanks:
@@ -1050,7 +1301,7 @@ def _in_constants(node, rc):
 def l06_nullif(node, rc):
     """``NULLIF(x, '')`` (both targets) through l06_decide. Oracle: NULLIF(x, NULL) is x there, so a blank value
     stays: ``CASE WHEN <blank test of x> THEN NULL ELSE x END`` (exact for any x: a value that is '' on SQL Server and
-    NULL here gives NULL on both). A constant x is folded (SQL Server: a blank text gives NULL)."""
+    NULL here gives NULL on both). A constant x is folded (SQL Server: a blank text gives NULL, of the type of x)."""
     empty = node.args.get("expression")
     x = node.this
     if not _blanks_for(x, [empty]):
@@ -1066,9 +1317,12 @@ def l06_nullif(node, rc):
         return None
     if form == "fold":
         rc.applied("L06")
-        if _blank(_unparen(x)):
-            return set_type(exp.Cast(this=exp.Null(), to=exp.DataType.build("VARCHAR(1)")), "varchar(1)")
-        return x.copy()
+        if not _blank(unparen(x)):
+            return x.copy()
+        dtype = _type_of(x)
+        stored = exp.DataType.build("varchar(4000)", dialect="tsql") \
+            if rc.oracle and text_length(dtype) == "max" else dtype.copy()
+        return set_type(exp.Cast(this=exp.Null(), to=stored), dtype.copy())
     dtype = _type_of(x)
     new = exp.Case(ifs=[exp.If(this=_blank_test(x, False), true=exp.Null())], default=x.copy())
     rc.applied("L06")
@@ -1113,7 +1367,7 @@ def l06_like(node, rc):
     like = node.this if isinstance(node, exp.Escape) else node
     if not isinstance(like, exp.Like) or not _empty(like.expression):
         return None
-    subject = _unparen(like.this)
+    subject = unparen(like.this)
     cls, form = l06_decide(subject, "like", rc, node=like)
     if form == "exact":
         _exact([like.expression])
@@ -1135,7 +1389,7 @@ def l06_like(node, rc):
 
 def l06_simple_case(node, rc):
     """``CASE x WHEN '' THEN ..`` (both targets) through l06_decide: the searched form ``CASE WHEN x = '' THEN ..``
-    with each WHEN an equality and the '' ones through l06_compare (a typed x reads '' as its type's value: NEW-2)."""
+    with each WHEN an equality and the '' ones through l06_compare (a typed x reads '' as its type's value)."""
     subject = node.this
     ifs = node.args.get("ifs") or []
     if subject is None:
@@ -1172,10 +1426,10 @@ def l06_is_null(node, rc):
     if not isinstance(node.expression, exp.Null):
         return None
     side = node.this
-    bare = _unparen(side)
+    bare = unparen(side)
     subject, null_safe = _blank_subject(side)
-    if not (_blank(bare) or null_safe or (literal_text(_unparen(subject)) is not None
-                                          and _blank(_unparen(subject)))):
+    if not (_blank(bare) or null_safe or (literal_text(unparen(subject)) is not None
+                                          and _blank(unparen(subject)))):
         return None
     cls, form = l06_decide(side, "is_null", rc, node=node)
     if form not in ("fold", "fold_blankness"):
@@ -1190,7 +1444,7 @@ def l06_len_blank(node, rc):
     subject = node.this
     if isinstance(subject, exp.Cast) and subject.to.this == exp.DataType.Type.TEXT:
         subject = subject.this
-    if not _blank(_unparen(subject)):
+    if not _blank(unparen(subject)):
         return None
     rc.applied("L06")
     return set_type(exp.Literal.number(0), "int")
@@ -1206,8 +1460,8 @@ def l06_typed_coalesce(node, rc):
     cls, form = l06_decide(node.this, "coalesce", rc, node=node)
     if form == "typed_value":
         _replace_typed(blanks, _l06_type(node.this), node, rc)
-    info = rc.column(_unparen(node.this))
-    if form == "nvalue" and info is not None and (info.target_type or "").upper().startswith(NCHAR_TARGET_TYPES):
+    info = rc.column(unparen(node.this))
+    if form == "nvalue" and info is not None and (info.target_type or "").upper().startswith(NATIONAL_TYPES):
         for blank in blanks:
             national = exp.National(this=literal_text(blank))
             national.meta["tsql_raw"] = True
@@ -1216,27 +1470,42 @@ def l06_typed_coalesce(node, rc):
     return None
 
 
+ENDS_BLANK = "tsql_l06_ends_blank"
+
+
+def _ends_blank(node):
+    node = unparen(node)
+    found = _constant_text(node)
+    return bool(node.meta_get(ENDS_BLANK)) or found is not None and found[0] == ""
+
+
 def l06_coalesce_blank(node, rc):
     """``ISNULL(x, ..)`` / ``COALESCE(x, ..)`` of texts with a '' literal argument (Oracle): SQL Server stops at the ''
     (a value, not NULL) and Oracle reads it as NULL and goes on.
-    The arguments after the first '' go, and a '' first argument is the result itself: the '' then shows as NULL,
-    the W01 difference that l06_warn declares. Only when every argument is a text or NULL: with a number argument SQL
-    Server converts the '' to that type (``l06_typed_coalesce``, X14)."""
+    The arguments after the first '' go (also after a CAST of '', and after an ISNULL or COALESCE that ends with ''),
+    and a '' first argument is the result itself: the '' then shows as NULL, the W01 difference that l06_warn declares.
+    Only when every argument is a text or NULL: with a number argument SQL Server converts the '' to that type
+    (``l06_typed_coalesce``, X14)."""
     args = [node.this] + list(node.expressions)
     if not all(str_literal(a) or isinstance(a, exp.Null) or (_type_of(a) is not None and _type_of(a).this
                                                                  in TEXT_TYPES) for a in args):
         return None
-    first = next((i for i, a in enumerate(args) if _empty(a)), None)
-    if first is None or first == len(args) - 1:
+    first = next((i for i, a in enumerate(args) if _ends_blank(a)), None)
+    if first is None:
         return None
-    rc.applied("L06")
-    if first == 0:
-        return args[0].copy()
-    node.set("expressions", [a.copy() for a in args[1:first + 1]])
+    if first < len(args) - 1:
+        rc.applied("L06")
+        dtype = _type_of(node)
+        if first == 0:
+            return _as_text(args[0].copy(), dtype)
+        node.set("expressions", [a.copy() for a in args[1:first + 1]])
+        _as_text(node, dtype)
+    node.meta[ENDS_BLANK] = True
     return None
 
 
-L06_LITERAL_CAUSE = "L06: a '' literal"
+L06_LITERAL_CAUSE = "a '' literal"
+L06_EXACT_BLANKS = "tsql_l06_exact_blanks"  # rc.data: a text rule reads a '' literal as SQL Server does
 
 
 def l06_warn(root, rc):
@@ -1254,11 +1523,13 @@ def l06_warn(root, rc):
 
 def l06_settle(root, rc):
     """After the write rules: a write in which no marked '' literal is left (M02 wrote 0 or 1900-01-01 for a '' into a
-    typed column that is not text, as SQL Server stores it) does not keep the W01 of l06_warn; a W01 of another cause
-    (the L06 column form of col = '', a text function, a query rule) stays."""
-    if not rc.oracle or not rc.write or "W01" not in rc.notes:
+    typed column that is not text, as SQL Server stores it) does not keep the W01 of l06_warn, nor does a statement
+    whose '' literals a text rule reads as SQL Server does (``ISNULL(x, '') <> 'a'``: ``L06_EXACT_BLANKS``); a W01 of
+    another cause (the L06 column form of col = '', a text function, a query rule) stays."""
+    if not rc.oracle or "W01" not in rc.notes or not (rc.write or rc.data.get(L06_EXACT_BLANKS)):
         return
-    if any(_empty(n) and n.meta_get("tsql_l06_w01") for n in root.find_all(exp.Literal, exp.National)):
+    if any(_empty(n) and n.meta_get("tsql_l06_w01") and not n.meta_get("tsql_l06_exact")
+           for n in root.find_all(exp.Literal, exp.National)):
         return
     rc.drop_cause("W01", L06_LITERAL_CAUSE)
 
@@ -1267,10 +1538,13 @@ LITERAL_RULES = [
     Rule("L03", l03_odbc, nodes=(exp.Date, exp.Timestamp, exp.Time), name="ODBC date escapes"),
     Rule("L04", l04_nchar, nodes=(exp.National,), name="N'..' literals"),
     Rule("L04", l04_code_page, nodes=(exp.Literal,), name="varchar literals in code page 1252"),
+    Rule("L04", l04_unicode_cast, nodes=(exp.Cast, exp.Convert), name="N'..' literals"),
     Rule("L05", l05_hex, nodes=(exp.HexString,), name="binary literals"),
     Rule("L05", l05_empty_hex, nodes=(exp.Column,), name="binary literals"),
     Rule("L05", l05_hex_int, nodes=(exp.Cast, exp.Convert), name="binary literals"),
     Rule("L05", l05_hex_text, nodes=(exp.Cast, exp.Convert), name="binary literals"),
+    Rule("L06", l06_blank_operand, nodes=(exp.Paren, exp.Cast, exp.Convert, exp.Trim, exp.Upper, exp.Lower),
+         name="'' as SQL Server reads it"),
     Rule("L06", l06_fold, nodes=(exp.Length, exp.Anonymous, exp.StrPosition, exp.Replace, exp.Trim, exp.Ascii,
                                  exp.Unicode), targets=("oracle",), name="'' on Oracle"),
     Rule("L06", l06_cast_blank, nodes=(exp.Cast, exp.Convert), name="'' as SQL Server reads it"),
@@ -1279,7 +1553,7 @@ LITERAL_RULES = [
     Rule("L06", l06_len_blank, nodes=(exp.Length,), name="'' as SQL Server reads it"),
     Rule("L06", l06_typed_coalesce, nodes=(exp.Coalesce,), name="'' as SQL Server reads it"),
     Rule("L06", l06_coalesce_blank, nodes=(exp.Coalesce,), targets=("oracle",), name="'' on Oracle"),
-    Rule("L06", l06_compare, nodes=COMPARE_OPS, name="'' as SQL Server reads it"),
+    Rule("L06", l06_compare, nodes=COMPARISONS, name="'' as SQL Server reads it"),
     Rule("L06", l06_in, nodes=(exp.In,), name="'' as SQL Server reads it"),
     Rule("L06", l06_nullif, nodes=(exp.Nullif,), name="'' as SQL Server reads it"),
     Rule("L06", l06_between, nodes=(exp.Between,), name="'' as SQL Server reads it"),

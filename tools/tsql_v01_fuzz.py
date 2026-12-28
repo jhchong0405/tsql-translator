@@ -20,16 +20,14 @@ check_tsql_engines.py), and classes each script per target:
 * ``silent_type`` (the type lane of check_tsql_engines.py): the rows are equal, but a bare variable column of the last
   SELECT has a type other than its declared type on the target (PostgreSQL), or an integer or decimal(p, s) variable
   holds a value with more decimal places than its type has (both targets);
-* ``owned``: a silent difference that an owner rule gives to another rule group or to a recorded decision. Each
-  owner rule has the rule id of its owner, and it owns a line only by its cause: the construct must sit in the read
+* ``owned``: a silent difference that an owner rule gives to a documented difference or to a recorded decision. An
+  owner rule owns a line only by its cause: the construct must sit in the read
   path of the last SELECT (the statements that assign a variable that the last SELECT reads, also through other
   variables), W30 only when the translation shows W30 (it is tried first), W01 only for an empty_vs_null difference,
   fixture-date only for a time_part difference (or the DUMP type of a DATE difference on the type lane) or when the
   same script on SQL Server with the values of the Oracle DATE twin (no fraction of a second) is equal, and ``ties``
   only when the same script with a unique order is equal on that target (a tie never hides a type-lane or another
-  difference). An owner rule of rule groups P2 to P5 owns nothing once the translator registers its rule: the next
-  rule is tried, and with none left the line stays silent. The summary counts
-  the lines per rule.
+  difference). The summary counts the lines per rule.
 
 Seeds. ``--seed`` (default 6, ``--count`` 2,400 scripts) is the fixed regression seed. ``--head-seeds N`` adds N fresh
 seeds derived from the commit under test: ``int(sha[:8], 16) + i`` for i = 0 .. N - 1 (``--sha`` names the commit;
@@ -55,12 +53,12 @@ script compares the random value with itself, so its SQL Server result is fixed.
 Each script has a signature (assignment form, what the source reads, the row count, source kind, declared type, use);
 the summary counts the outcomes per class and per owner rule and lists the silent signatures. ``--write-cases FILE``
 writes the format of tools/tsql_v01_fuzz_cases.json: one script per signature whose worst class is silent,
-silent_type or loud_invalid_sql, as a finish case with its SQL Server reference (``mssql_result``) and the expectation
+silent_type or loud_invalid_sql, as a corpus case with its SQL Server reference (``mssql_result``) and the expectation
 of the commit under test. When FILE exists, its cases are
 kept, the new signatures are added, and the header (``format``, ``parts``) says what each part holds. The private
 databases ``<prefix>_query`` (fixture plus the query extras) are built at the start and dropped at the end.
 
-Run it with the probe venv (pymssql, psycopg, oracledb, sqlglot 30.23.0). It prints no password.
+It needs the database drivers (``pip install -e ".[engines]"``). It prints no password.
 """
 import argparse
 import collections
@@ -94,7 +92,6 @@ NUMBER_TYPES = [t for t, f in TYPES.items() if f in ("int", "dec", "money", "bit
 INT_TYPES = [t for t, f in TYPES.items() if f == "int"]
 DATE_TYPES = [t for t, f in TYPES.items() if f in ("date", "datetime", "dt2", "time")]
 TEXT_TYPES = [t for t, f in TYPES.items() if f == "text"]
-DEC_TYPES = ("decimal", "numeric", "money", "smallmoney", "float", "real")
 
 # scalar sources: (T-SQL, tag, family). The order_lines rows of orders 1003 (qty 1, 1), 1006 (5, 10, 25, 12),
 # 1007 (3, 2), 1009 (1, -1) and 1012 (3, 15, 2) stay inside the int range; order 1 has no line.
@@ -693,31 +690,6 @@ def head_sha():
 INVALID_ORA = re.compile(r"ORA-(009\d\d|00904|00932|22818|00937|00979|01788|00934|32034)")
 INVALID_PG = ("SyntaxError", "UndefinedFunction", "UndefinedColumn", "GroupingError", "DatatypeMismatch",
               "WindowingError", "AmbiguousFunction", "FeatureNotSupported")
-INT_COLUMNS = r"(qty|line_no|product_id|qty_on_hand|order_id|customer_id|LEN\(|ASCII\(|DATEPART\(|YEAR\(|MONTH\(|DAY\(|" \
-              r"CAST\(\w+ AS int\)|" \
-              r"DATEDIFF\(|POWER\((qty|line_no|product_id|qty_on_hand)|CONVERT\(int|CAST\(line_amount AS int|ABS\(qty|" \
-              r"CASE WHEN qty)"
-
-
-def _x03(ctx):
-    for statement in ctx["path"]:
-        names = re.findall(r"@(\w+) (?:[a-z0-9(), ]+? )?[-+*/%&|^]?= ", statement)
-        assigned = re.findall(r"@(\w+) (?:[a-z0-9(), ]+? )?[-+*/%&|^]?= ([^,;]*AVG\([^)]*\)[^,;]*)", statement)
-        for name, value in assigned:
-            if ctx["declared"].get(name, "").startswith(DEC_TYPES) and re.search(r"AVG\((DISTINCT )?" + INT_COLUMNS,
-                                                                                 value):
-                return True
-        if names and "AVG(" in statement and ctx["declared"].get(names[0], "").startswith(DEC_TYPES) \
-                and re.search(r"AVG\((DISTINCT )?" + INT_COLUMNS, statement) and not assigned:
-            return True
-    return False
-
-
-def _ref_msg(ctx):
-    found = re.search(r"Msg (\d+)", ctx["ref_error"] or "")
-    return int(found.group(1)) if found else None
-
-
 # Owner rules: (rule id, owner text, predicate). The predicate reads the read path of the last SELECT (``path``, the
 # statements in upper case), the last SELECT (``final``), the target, the class (``cls``), the difference text
 # (``detail``, with the class of the engine harness in brackets: [empty_vs_null], [time_part], ..), the SQL Server
@@ -737,51 +709,18 @@ OWNER_RULES = [
     ("fixture-date", "fixture: a datetime column is an Oracle DATE (no fraction of a second)",
      lambda c: c["target"] == "oracle" and (c["date_twin"] == "equal" or "ORDER_DATE" in c["up"] and (
          "[time_part]" in c["detail"] or (c["cls"] == "silent_type" and "DUMP Typ=14" in c["detail"])))),
-    ("D14", "D14 (P3): SQL Server compares a datetime (1/300 second) with a datetime2 value after converting it",
-     lambda c: "ORDER_DATE" in c["final"] and any(c["declared"].get(n, "").startswith("datetime2")
-                                                   for n in re.findall(r"@(\w+)", c["final"].lower()))),
-    ("S01", "S01 (P2): LEN ignores the trailing blanks on SQL Server",
-     lambda c: "LEN(" in c["final"]),
-    ("X12", "X12 (P2): ISNULL has the type of its first argument on SQL Server",
-     lambda c: "ISNULL(" in c["final"]),
-    ("X02", "X02 (P2): money / int keeps 4 decimal places, truncated, on SQL Server",
-     lambda c: any(c["declared"].get(n, "") in ("money", "smallmoney")
-                   for n in re.findall(r"@(\w+) / ", c["final"].lower())) or (
-         "numeric (rounding)" in c["detail"] and any(c["declared"].get(n, "") in ("money", "smallmoney")
-                                                     for n in re.findall(r"@(\w+) /= ", " ".join(c["path"]).lower())))),
-    ("X20", "X20 (P2): POWER of a decimal first argument has the decimal type of its argument on SQL Server",
-     lambda c: re.search(r"POWER\((L\.)?(UNIT_PRICE|LINE_AMOUNT|WEIGHT_KG)", c["up"]) is not None),
-    ("T04", "T04 (P4): SQL Server compares text without case",
-     lambda c: "MAX(STATUS)" in c["up"] or "ORDER_NO >" in c["up"]),
-    ("carried-nvarchar", "carried: an nvarchar value into a varchar variable (SQL Server writes '?'; P7 README)",
+    ("carried-nvarchar", "carried: an nvarchar value into a varchar variable (SQL Server writes '?')",
      lambda c: "SELECT NAME FROM PRODUCTS WHERE PRODUCT_ID = 7" in c["up"]),
-    ("X05", "X05 (P2): CAST or CONVERT of a decimal to int truncates",
-     lambda c: re.search(r"CONVERT\(INT, (L\.)?(UNIT_PRICE|LINE_AMOUNT|WEIGHT_KG)|CAST\((UNIT_PRICE|LINE_AMOUNT|"
-                         r"WEIGHT_KG) AS INT", c["up"]) is not None),
-    ("X03", "X03 (P2): AVG of an integer into a decimal, money or float variable", _x03),
-    ("S09", "S09 (P2): REPLICATE with a negative count is NULL on SQL Server",
-     lambda c: "REPLICATE(" in c["final"]),
-    ("Q04", "Q04 (P4): TOP (NULL) and TOP (a negative count) raise an error on SQL Server",
-     lambda c: _ref_msg(c) in (1014, 127) and "TOP (" in c["up"]),
-    ("S06", "S06/S05 (P2): LEFT and SUBSTRING with a negative or a bit length raise an error on SQL Server",
-     lambda c: _ref_msg(c) in (536, 537, 8116) and re.search(r"LEFT\(|SUBSTRING\(", c["final"]) is not None),
-    ("D05", "D05 (P3): DATEDIFF counts the day boundaries on SQL Server",
-     lambda c: c["target"] == "postgres" and "DATEDIFF(" in c["up"]),
     ("real", "carried: real is double precision on the targets",
      lambda c: any(c["declared"].get(n, "").startswith("real") for n in re.findall(r"@(\w+)", c["up"].lower()))
      and re.search(r"numeric \((rounding|value)\)", c["detail"]) is not None),
-    ("X22", "X22 (P2): x % 0 raises Msg 8134 on SQL Server; Oracle MOD(x, 0) is x",
-     lambda c: c["target"] == "oracle" and _ref_msg(c) == 8134 and "%" in " ".join(c["path"])),
-    ("P2-overflow", "X03 (P2, carried sum_int_overflow): integer arithmetic of the last SELECT overflows on SQL Server",
+    ("int-overflow", "carried: integer arithmetic of the last SELECT overflows on SQL Server",
      lambda c: c["final_error"] and c["ref_class"] == "overflow" and not c["assign_error"]),
 ]
 
 
 def owner_of(record, target, entry, detail):
-    """(rule id, owner text) of a silent line, or (None, None). An owner rule of another rule group of the batch
-    (its text names the rule and the package: ``X05 (P2): ..``) owns nothing once that rule is registered in the
-    translator: the next rule is tried, and with none
-    left the line stays silent."""
+    """(rule id, owner text) of the first owner rule that holds for a silent line, or (None, None)."""
     path = record.get("path") or [record["tsql"]]
     final = path[-1].upper()
     ref_error = record["mssql"].get("error") if not record["mssql"].get("ok") else None
@@ -791,25 +730,9 @@ def owner_of(record, target, entry, detail):
            "assign_error": bool(record.get("assign_error")), "final_error": bool(ref_error),
            "ref_class": record.get("ref_class"), "date_twin": entry.get("date_twin")}
     for rule, text, predicate in OWNER_RULES:
-        if predicate(ctx) and not merged_owner(text):
+        if predicate(ctx):
             return rule, text
     return None, None
-
-
-_MERGED = {}
-
-
-def merged_owner(text):
-    """True when the owner text names rules of rule groups P2 to P5 that the translator registers (once per run:
-    tools/tsql_corpus_from_probe.registered_rules and owner_merged)."""
-    if not _MERGED:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("tsql_corpus_from_probe",
-                                                      str(TOOL_DIR / "tools" / "tsql_corpus_from_probe.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _MERGED.update(tool=module, registered=module.registered_rules())
-    return _MERGED["tool"].owner_merged(text, _MERGED["registered"])
 
 
 def classify(cte, eng, ref, got, target, text, sql, db, type_lane=True):
@@ -818,10 +741,9 @@ def classify(cte, eng, ref, got, target, text, sql, db, type_lane=True):
         if got["ok"]:
             return "silent", "SQL Server raises an error (%s); the target gives rows" % (ref["error"] or "")[:200]
         error = got["error"] or ""
-        ref_class, got_class = cte.error_class("mssql", ref["error"]), cte.error_class(target, error)
         if (bool(INVALID_ORA.search(error)) if target == "oracle" else error.split(":")[0].strip() in INVALID_PG):
             return "loud_invalid_sql", "SQL Server %s; the target: %s" % ((ref["error"] or "")[:120], error[:160])
-        if ref_class is not None and ref_class == got_class:
+        if cte.error_classes("mssql", ref["error"]) & cte.error_classes(target, error):
             return "equal", ""
         return "loud_error", "the errors differ: SQL Server %s, the target %s" % ((ref["error"] or "")[:120],
                                                                                    error[:160])
@@ -910,31 +832,6 @@ def judge(tsql, cte, eng, record, ref, target, schema, db, type_lane, twin_cache
     return entry
 
 
-def loud_owner(entry, target):
-    """The owner rule of a loud invalid-SQL line."""
-    error = (entry.get("error") or "").upper()
-    for pattern, owner in ((r"UNKNOWN \+ UNKNOWN|OPERATOR IS NOT UNIQUE",
-                            "X11 (P2): string + of two texts needs the X rules of rule group P2"),
-                           (r"GOT CLOB", "S01 (P2): LEN of a text value on Oracle needs the S rules of rule group P2"),
-                           (r"INVALID INPUT SYNTAX FOR TYPE (DOUBLE|NUMERIC|INTEGER|SMALLINT|BIGINT)",
-                            "X14 (P2): a text in arithmetic needs the X rules of rule group P2"),
-                           (r"LIMIT MUST NOT BE NEGATIVE|ROWCOUNT",
-                            "Q04 (P4): TOP (a negative count) raises an error on SQL Server"),
-                           (r"DATE_ADD", "D02 (P3): DATEADD needs the D rules of rule group P3"),
-                           (r"\bLEFT\b|\bRIGHT\b", "S06 (P2): LEFT and RIGHT need the S rules of rule group P2"),
-                           (r"REPEAT|REPLICATE|SPACE", "S09 (P2): REPLICATE needs the S rules of rule group P2"),
-                           (r"DATEDIFF", "D05 (P3): DATEDIFF needs the D rules of rule group P3"),
-                           (r"\bYEAR\b|\bMONTH\b|\bDAY\b|DATEPART|EXTRACT",
-                            "D06 (P3): DATEPART, YEAR, MONTH and DAY on Oracle need the D rules of rule group P3"),
-                           (r"DATEADD|INTERVAL", "D02 (P3): DATEADD needs the D rules of rule group P3"),
-                           (r"CONVERT", "X05 (P2): CONVERT(type, x) on Oracle needs the X rules of rule group P2"),
-                           (r"SUBSTR|SUBSTRING", "S05 (P2): SUBSTRING needs the S rules of rule group P2"),
-                           (r"LENGTH|\bLEN\b", "S01 (P2): LEN needs the S rules of rule group P2")):
-        if re.search(pattern, error) and not merged_owner(owner):
-            return owner
-    return None
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
@@ -951,8 +848,10 @@ def main(argv=None):
     parser.add_argument("--cases-from", help="an --out file of an earlier run: --write-cases takes the signatures that "
                                              "were silent there (same seeds), with the expectation of this run")
     parser.add_argument("--env-dir")
-    parser.add_argument("--keep-dbs", action="store_true")
-    parser.add_argument("--reuse-dbs", action="store_true")
+    parser.add_argument("--keep-dbs", action="store_true", help="do not drop the databases that this run made")
+    parser.add_argument("--reuse-dbs", action="store_true",
+                        help="use the private databases that exist as they are, make the others; only the ones that "
+                             "this run made are dropped at the end")
     parser.add_argument("--no-type-lane", action="store_true")
     parser.add_argument("--show", type=int, default=3, help="example scripts per silent signature")
     parser.add_argument("--list", action="store_true", help="print the scripts and stop")
@@ -996,8 +895,6 @@ def main(argv=None):
             built.append((engine, name))
             eng.load_fixture(engine, name)
             eng.load_extras(engine, name, "query")
-        if args.reuse_dbs:
-            built = [(e, n) for e, n in dbs.items()]
         mapping = {"probe_query": dbs["mssql"]}
         schema = {t: schemas.get({"schema": "fixture", "category": "query"}, t, mapping) for t in cte.TARGETS}
         for n, (seed, script) in enumerate(scripts):
@@ -1097,7 +994,7 @@ def summarise(results, show, quiet=False):
             "invalid_sql_scripts": sum(len(v) for v in invalid.values()), "invalid_sql_signatures": sorted(invalid)}
 
 
-CASES_FORMAT = ("finish cases of the V01 fuzzer (tools/tsql_v01_fuzz.py): per part, one script per signature whose "
+CASES_FORMAT = ("cases of the V01 fuzzer (tools/tsql_v01_fuzz.py): per part, one script per signature whose "
                 "worst class was silent, silent_type or loud_invalid_sql in the run that the part names, with the "
                 "SQL Server 2022 reference (mssql_result) and the expectation of the commit that wrote the part (a "
                 "refusal id, equal rows ({})). The parts list says, per part, which "
@@ -1138,8 +1035,6 @@ def write_cases(results, path, part_name, earlier=None):
                 expect[name] = {"refuse": entry["refusal"]}
             elif entry["cls"] == "owned":
                 expect[name] = {"skip": entry["owner"]}
-            elif entry["cls"] in ("loud_invalid_sql", "loud_error") and loud_owner(entry, name):
-                expect[name] = {"skip": loud_owner(entry, name)}
             else:
                 expect[name] = {}
         case_id = "matrix_fz_%s" % record["id"]

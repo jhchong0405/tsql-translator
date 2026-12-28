@@ -1,21 +1,11 @@
-"""Static checks of group i2 (no engine, no database).
+"""Static checks of the ranges of a number literal and of the float underflow and overflow on PostgreSQL
+(multiplication, EXP, POWER, AVG). No engine, no database.
 """
 
 import math
-import sys
 from decimal import Decimal, getcontext
 
-
-def _flat(sql):
-    return " ".join((sql or "").split())
-
-
-def _expr(env):
-    path = str(env.tool_dir)
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    from tsql_translator import tsql_expr
-    return tsql_expr
+from .helpers import sql_of
 
 
 OVERFLOW_LITERALS = (
@@ -53,11 +43,11 @@ def literal_range(env):
     for target in env.targets:
         result = env.translate("SELECT 1.797693134862315807E308 AS v", target)
         env.check("%s: 1.797693134862315807E308 is the maximum" % target, result.ok and "1.797693134862315807E308"
-                  in _flat(result.sql), result.refusal or result.sql)
+                  in sql_of(result), result.refusal or result.sql)
     for text, gone in UNDERFLOW_LITERALS:
         for target in env.targets:
             result = env.translate(text, target)
-            sql = _flat(result.sql) if result.ok else ""
+            sql = sql_of(result) if result.ok else ""
             env.check("%s: %s reads the literal as 0" % (target, text[:50]), result.ok and gone not in sql
                       and "0E0" in sql, result.refusal or sql)
 
@@ -92,7 +82,7 @@ def literal_precision(env):
     for text, needle in PRECISION_KEPT:
         for target in env.targets:
             result = env.translate(text, target)
-            env.check("%s: %s translates" % (target, text[:50]), result.ok and needle in _flat(result.sql),
+            env.check("%s: %s translates" % (target, text[:50]), result.ok and needle in sql_of(result),
                       result.refusal or result.sql)
 
 
@@ -132,27 +122,27 @@ def pg_underflow(env):
     for text, needle in PG_GUARDED:
         mode = "write" if text.split()[0] in ("INSERT", "UPDATE") else "read"
         result = env.translate(text, "postgres", mode=mode)
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s has the underflow guard" % text[:50], result.ok and needle in sql,
                   result.refusal or sql)
         result = env.translate(text, "oracle", mode=mode)
         env.check("oracle: %s has no PostgreSQL guard" % text[:50], result.ok and "NULLIF(ABS(" not in
-                  _flat(result.sql).upper(), result.refusal or result.sql)
+                  sql_of(result).upper(), result.refusal or result.sql)
     for text, needle in PG_PLAIN:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s keeps its step" % text[:50], result.ok and needle in sql and "LN(" not in sql,
                   result.refusal or sql)
     chain = "SELECT e_flt * 1E-100 * 1E-100 * 1E-100 * 1E-100 * 1E-100 * 1E-100 AS v FROM w_edge"
     result = env.translate(chain, "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: a chain of six products has guards four deep (each names its operands twice)", result.ok
               and sql.count("LN(NULLIF(ABS(e_flt), 0))") == 2 ** 3 and sql.count("e_flt") == 2 ** 4
               and len(sql) < 40000, result.refusal or "%d guards, %d bytes" % (sql.count("LN(NULLIF(ABS(e_flt), 0))"),
                                                                              len(sql)))
     result = env.translate("SELECT RAND() * 1E-300 AS v", "postgres")
     env.check("postgres: a step with a value that is new at each evaluation has no guard", result.ok and "LN("
-              not in _flat(result.sql), result.refusal or result.sql)
+              not in sql_of(result), result.refusal or result.sql)
 
 
 PG_AVG = (
@@ -180,14 +170,14 @@ def pg_avg(env):
     squares stay in range), as does a value that is new at each evaluation; Oracle keeps AVG."""
     for text, needle in PG_AVG:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s is SUM / COUNT" % text[:50], result.ok and needle in sql and "AVG(" not in sql,
                   result.refusal or sql)
         result = env.translate(text, "oracle")
         env.check("oracle: %s keeps AVG" % text[:50], result.ok and "AVG(" in result.sql, result.refusal or result.sql)
     for text, needle in PG_AVG_NATIVE:
         result = env.translate(text, "postgres")
-        sql = _flat(result.sql) if result.ok else ""
+        sql = sql_of(result) if result.ok else ""
         env.check("postgres: %s keeps the native avg" % text[:50], result.ok and needle in sql and "COUNT(" not in sql,
                   result.refusal or sql)
 
@@ -197,21 +187,22 @@ def guard_bounds(env):
     two PostgreSQL LN values (2E-13) and within 1E-12 of it; the EXP bound the first double above ln(2^-1075), the
     last one where SQL Server 2022 EXP gives 0 (measured: EXP(-745.1332191019411E0) is 0, EXP(-745.133219101941E0)
     4.9E-324; the exact result of the first is 4.9E-324, which PostgreSQL gave)."""
-    expr = _expr(env)
+    from tsql_translator import tsql_arithmetic
     getcontext().prec = 50
     edge = Decimal(2).ln() * 1075
-    gap = Decimal(float(Decimal(expr.PG_UNDERFLOW_LN))) - edge
+    gap = Decimal(float(Decimal(tsql_arithmetic.PG_UNDERFLOW_LN))) - edge
     env.check("-PG_UNDERFLOW_LN is ln(2^-1075) less 4E-13 to 1E-12", Decimal("4E-13") < gap < Decimal("1E-12"), gap)
-    zero = float(Decimal(expr.PG_EXP_ZERO))
+    zero = float(Decimal(tsql_arithmetic.PG_EXP_ZERO))
     env.check("-PG_EXP_ZERO is the first double above ln(2^-1075)", Decimal(zero) < edge
               < Decimal(math.nextafter(zero, math.inf)), (zero, edge))
 
 
 def avg_bounds(env):
     """The scale of the zero test of AVG: 2^537 and 2^538 as their shortest texts (their product is 2^1075)."""
-    expr = _expr(env)
-    env.check("PG_TWO_537 and PG_TWO_538 are 2^537 and 2^538", float(expr.PG_TWO_537) == 2.0 ** 537
-              and float(expr.PG_TWO_538) == 2.0 ** 538, (expr.PG_TWO_537, expr.PG_TWO_538))
+    from tsql_translator import tsql_arithmetic
+    found = (tsql_arithmetic.PG_TWO_537, tsql_arithmetic.PG_TWO_538)
+    env.check("PG_TWO_537 and PG_TWO_538 are 2^537 and 2^538", [float(text) for text in found] == [2.0 ** 537, 2.0 ** 538],
+              found)
 
 
 PIVOT_AVG = "SELECT * FROM (SELECT k, x FROM (VALUES (0, 1E200), (0, 2E200)) AS v(k, x)) s PIVOT (AVG(x) FOR k IN " \
@@ -221,21 +212,21 @@ PIVOT_AVG = "SELECT * FROM (SELECT k, x FROM (VALUES (0, 1E200), (0, 2E200)) AS 
 def pg_pivot_avg(env):
     """Measured on SQL Server 2022 and PostgreSQL 16: AVG of (1E200, 2E200) in a PIVOT is 1.5E200 on SQL Server, the
     PostgreSQL CASE form of Q18 (``AVG(CASE WHEN k = 0 THEN x END)``) raised the overflow of avg(float8). Q18 applies
-    ``x05_pg_float_avg`` to each cell on PostgreSQL; Oracle takes the CASE form with the float exit of each cell
-   , an int PIVOT keeps X03."""
+    ``x05_pg_float_avg`` to each cell on PostgreSQL; Oracle takes the CASE form with the float exit of each cell, an
+    int PIVOT keeps X03."""
     result = env.translate(PIVOT_AVG, "postgres")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("postgres: AVG(float) of a PIVOT is SUM / COUNT", result.ok and "ELSE SUM(CASE WHEN k = 0 THEN x END) / "
               "COUNT(CASE WHEN k = 0 THEN x END) END" in sql and "AVG(" not in sql, result.refusal or sql)
     result = env.translate(PIVOT_AVG, "oracle")
-    sql = _flat(result.sql) if result.ok else ""
+    sql = sql_of(result) if result.ok else ""
     env.check("oracle: AVG(float) of a PIVOT takes the CASE form with the float exit", result.ok and "PIVOT(" not in sql
               and "CASE WHEN AVG(CASE WHEN k = 0 THEN x END) IS NAN OR AVG(CASE WHEN k = 0 THEN x END) IS INFINITE"
               in sql, result.refusal or sql)
     result = env.translate("SELECT * FROM (SELECT e_int % 2 AS k, e_int AS q FROM w_edge) s PIVOT (AVG(q) FOR k IN "
                            "([0], [1])) p", "postgres")
-    env.check("postgres: AVG(int) of a PIVOT keeps X03", result.ok and "TRUNC(AVG(CASE WHEN k = 0 THEN q END))" in
-              _flat(result.sql), result.refusal or result.sql)
+    env.check("postgres: AVG(int) of a PIVOT keeps X03", result.ok and "CAST(DIV(SUM(CASE WHEN k = 0 THEN q END), "
+              "COUNT(CASE WHEN k = 0 THEN q END)) AS INT)" in sql_of(result, tight=True), result.refusal or result.sql)
 
 
 CHECKS = [literal_range, literal_precision, pg_underflow, guard_bounds, pg_avg, avg_bounds, pg_pivot_avg]

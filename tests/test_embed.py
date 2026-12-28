@@ -55,7 +55,7 @@ def test_names_are_the_engine_objects():
 
 def test_package_version():
     declared = re.search(r'(?m)^version = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
-    assert embed.PACKAGE_VERSION == tsql.PACKAGE_VERSION == tsql_translator.__version__ == declared == "0.2.0"
+    assert embed.PACKAGE_VERSION == tsql.PACKAGE_VERSION == tsql_translator.__version__ == declared == "0.3.0"
 
 
 def test_result_fields_of_a_translation():

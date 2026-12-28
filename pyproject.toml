@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tsql-translator"
-version = "0.2.0"
+version = "0.3.0"
 description = "Translate one T-SQL statement to PostgreSQL 16 or Oracle 19c with the SQL Server result, or refuse it."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "licenses/*"]
 authors = [{ name = "JH Chong" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 # The translator subclasses the SQLGlot dialects and parser: exactly this version.
 dependencies = ["sqlglot==30.23.0"]
 keywords = ["t-sql", "sql server", "postgresql", "oracle", "sql translation", "sqlglot"]
@@ -20,7 +20,15 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Topic :: Database",
+    "Topic :: Software Development",
+    "Typing :: Typed",
 ]
+
+[project.urls]
+Homepage = "https://github.com/jhchong0405/tsql-translator"
+Documentation = "https://github.com/jhchong0405/tsql-translator/tree/main/docs"
+Issues = "https://github.com/jhchong0405/tsql-translator/issues"
+Changelog = "https://github.com/jhchong0405/tsql-translator/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

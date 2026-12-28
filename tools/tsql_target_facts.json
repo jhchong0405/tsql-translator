@@ -19608,6 +19608,7 @@
     },
     "truncation": {
      "rule": "An int that does not fit gives '*' (char(n): '*' and spaces). This is not an error: TRY_CAST, INSERT and SET also give '*'.",
+     "too_long": "star",
      "evidence": [
       {
        "id": "c2035",
@@ -19659,6 +19660,8 @@
    "bigint": {
     "truncation": {
      "rule": "A bigint that does not fit gives Msg 8115 (no '*'). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2042",
@@ -19679,6 +19682,8 @@
    "decimal": {
     "truncation": {
      "rule": "The full style 0 text must fit: 1.25 to char(3) gives Msg 8115 (no rounding, no cut). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2044",
@@ -19728,6 +19733,8 @@
    "float": {
     "truncation": {
      "rule": "The style 0 text (6 significant digits) must fit: 1.25 to char(3) gives Msg 232 'Arithmetic overflow error for type varchar, value = <v>.'. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 232,
      "evidence": [
       {
        "id": "c2050",
@@ -19790,6 +19797,8 @@
    "real": {
     "truncation": {
      "rule": "The style 0 text (6 significant digits) must fit: 1.25 to char(3) gives Msg 232 'Arithmetic overflow error for type varchar, value = <v>.'. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 232,
      "evidence": [
       {
        "id": "c2057",
@@ -19810,6 +19819,8 @@
    "money": {
     "truncation": {
      "rule": "The style 0 text (2 decimals) must fit: money 1.5 ('1.50') to char(3) gives Msg 234 'There is insufficient result space to convert a money value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 234,
      "evidence": [
       {
        "id": "c2059",
@@ -19843,6 +19854,8 @@
    "smallmoney": {
     "truncation": {
      "rule": "Msg 292 'There is insufficient result space to convert a smallmoney value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 292,
      "evidence": [
       {
        "id": "c2063",
@@ -19863,6 +19876,7 @@
    "bit": {
     "truncation": {
      "rule": "bit gives '1' or '0'.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2065",
@@ -19931,6 +19945,7 @@
     },
     "truncation": {
      "rule": "CAST, TRY_CAST and CONVERT cut the text to n characters with no error. Assignment to a variable also cuts. INSERT into a column gives Msg 2628 'String or binary data would be truncated in table ..., column ...', but trailing spaces are cut with no error ('abc   ' fits varchar(3)). CAST AS varchar, nvarchar or char without a length uses n = 30.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2028",
@@ -19979,6 +19994,7 @@
    "date": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2066",
@@ -20006,6 +20022,7 @@
    "time": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2074",
@@ -20025,6 +20042,7 @@
    "datetime2": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2072",
@@ -20056,6 +20074,7 @@
    "datetimeoffset": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2076",
@@ -20075,6 +20094,7 @@
    "smalldatetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2070",
@@ -20094,6 +20114,7 @@
    "datetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2068",
@@ -20125,6 +20146,8 @@
    "uniqueidentifier": {
     "truncation": {
      "rule": "n below 36 gives Msg 8170 'Insufficient result space to convert uniqueidentifier value to char.' (also varchar without a length, n = 30). n = 36 fits; char(40) pads. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8170,
      "evidence": [
       {
        "id": "c2078",
@@ -20226,6 +20249,8 @@
     },
     "truncation": {
      "rule": "An int that does not fit gives Msg 8115 'Arithmetic overflow error converting expression to data type nvarchar.' (also in INSERT). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2139",
@@ -20279,6 +20304,8 @@
    "bigint": {
     "truncation": {
      "rule": "A bigint that does not fit gives Msg 8115 (no '*'). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2146",
@@ -20299,6 +20326,8 @@
    "decimal": {
     "truncation": {
      "rule": "The full style 0 text must fit: 1.25 to char(3) gives Msg 8115 (no rounding, no cut). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2148",
@@ -20348,6 +20377,8 @@
    "float": {
     "truncation": {
      "rule": "The style 0 text must fit; else Msg 8115. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2154",
@@ -20410,6 +20441,8 @@
    "real": {
     "truncation": {
      "rule": "The style 0 text must fit; else Msg 8115. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2161",
@@ -20430,6 +20463,8 @@
    "money": {
     "truncation": {
      "rule": "The style 0 text (2 decimals) must fit: money 1.5 ('1.50') to char(3) gives Msg 234 'There is insufficient result space to convert a money value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 234,
      "evidence": [
       {
        "id": "c2163",
@@ -20463,6 +20498,8 @@
    "smallmoney": {
     "truncation": {
      "rule": "Msg 292 'There is insufficient result space to convert a smallmoney value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 292,
      "evidence": [
       {
        "id": "c2167",
@@ -20483,6 +20520,7 @@
    "bit": {
     "truncation": {
      "rule": "bit gives '1' or '0'.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2169",
@@ -20527,6 +20565,7 @@
     },
     "truncation": {
      "rule": "CAST, TRY_CAST and CONVERT cut the text to n characters with no error. Assignment to a variable also cuts. INSERT into a column gives Msg 2628 'String or binary data would be truncated in table ..., column ...', but trailing spaces are cut with no error ('abc   ' fits varchar(3)). CAST AS varchar, nvarchar or char without a length uses n = 30.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2132",
@@ -20558,6 +20597,7 @@
    "date": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2170",
@@ -20585,6 +20625,7 @@
    "time": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2178",
@@ -20604,6 +20645,7 @@
    "datetime2": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2176",
@@ -20635,6 +20677,7 @@
    "datetimeoffset": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2180",
@@ -20654,6 +20697,7 @@
    "smalldatetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2174",
@@ -20673,6 +20717,7 @@
    "datetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2172",
@@ -20704,6 +20749,8 @@
    "uniqueidentifier": {
     "truncation": {
      "rule": "n below 36 gives Msg 8115 'Arithmetic overflow error converting expression to data type nvarchar.'. n = 36 fits. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2182",
@@ -20772,6 +20819,7 @@
     },
     "truncation": {
      "rule": "An int that does not fit gives '*' (char(n): '*' and spaces). This is not an error: TRY_CAST, INSERT and SET also give '*'.",
+     "too_long": "star",
      "evidence": [
       {
        "id": "c2087",
@@ -20852,6 +20900,8 @@
    "bigint": {
     "truncation": {
      "rule": "A bigint that does not fit gives Msg 8115 (no '*'). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2094",
@@ -20885,6 +20935,8 @@
    "decimal": {
     "truncation": {
      "rule": "The full style 0 text must fit: 1.25 to char(3) gives Msg 8115 (no rounding, no cut). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2096",
@@ -20984,6 +21036,8 @@
    "float": {
     "truncation": {
      "rule": "The style 0 text (6 significant digits) must fit: 1.25 to char(3) gives Msg 232 'Arithmetic overflow error for type varchar, value = <v>.'. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 232,
      "evidence": [
       {
        "id": "c2102",
@@ -21173,6 +21227,8 @@
    "real": {
     "truncation": {
      "rule": "The style 0 text (6 significant digits) must fit: 1.25 to char(3) gives Msg 232 'Arithmetic overflow error for type varchar, value = <v>.'. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 232,
      "evidence": [
       {
        "id": "c2109",
@@ -21214,6 +21270,8 @@
    "money": {
     "truncation": {
      "rule": "The style 0 text (2 decimals) must fit: money 1.5 ('1.50') to char(3) gives Msg 234 'There is insufficient result space to convert a money value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 234,
      "evidence": [
       {
        "id": "c2111",
@@ -21292,6 +21350,8 @@
    "smallmoney": {
     "truncation": {
      "rule": "Msg 292 'There is insufficient result space to convert a smallmoney value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 292,
      "evidence": [
       {
        "id": "c2115",
@@ -21325,6 +21385,7 @@
    "bit": {
     "truncation": {
      "rule": "bit gives '1' or '0'.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2117",
@@ -21390,6 +21451,7 @@
     },
     "truncation": {
      "rule": "CAST, TRY_CAST and CONVERT cut the text to n characters with no error. Assignment to a variable also cuts. INSERT into a column gives Msg 2628 'String or binary data would be truncated in table ..., column ...', but trailing spaces are cut with no error ('abc   ' fits varchar(3)). CAST AS varchar, nvarchar or char without a length uses n = 30.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2080",
@@ -21467,6 +21529,7 @@
    "date": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2118",
@@ -21519,6 +21582,7 @@
    "time": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2126",
@@ -21571,6 +21635,7 @@
    "datetime2": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2124",
@@ -21671,6 +21736,7 @@
    "datetimeoffset": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2128",
@@ -21727,6 +21793,7 @@
    "smalldatetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2122",
@@ -21759,6 +21826,7 @@
    "datetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2120",
@@ -21839,6 +21907,8 @@
    "uniqueidentifier": {
     "truncation": {
      "rule": "n below 36 gives Msg 8170 'Insufficient result space to convert uniqueidentifier value to char.' (also varchar without a length, n = 30). n = 36 fits; char(40) pads. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8170,
      "evidence": [
       {
        "id": "c2130",
@@ -21948,6 +22018,8 @@
     },
     "truncation": {
      "rule": "An int that does not fit gives Msg 8115 'Arithmetic overflow error converting expression to data type nvarchar.' (also in INSERT). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2191",
@@ -22023,6 +22095,8 @@
    "bigint": {
     "truncation": {
      "rule": "A bigint that does not fit gives Msg 8115 (no '*'). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2198",
@@ -22056,6 +22130,8 @@
    "decimal": {
     "truncation": {
      "rule": "The full style 0 text must fit: 1.25 to char(3) gives Msg 8115 (no rounding, no cut). TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2200",
@@ -22142,6 +22218,8 @@
    "float": {
     "truncation": {
      "rule": "The style 0 text must fit; else Msg 8115. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2206",
@@ -22297,6 +22375,8 @@
    "real": {
     "truncation": {
      "rule": "The style 0 text must fit; else Msg 8115. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2213",
@@ -22338,6 +22418,8 @@
    "money": {
     "truncation": {
      "rule": "The style 0 text (2 decimals) must fit: money 1.5 ('1.50') to char(3) gives Msg 234 'There is insufficient result space to convert a money value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 234,
      "evidence": [
       {
        "id": "c2215",
@@ -22416,6 +22498,8 @@
    "smallmoney": {
     "truncation": {
      "rule": "Msg 292 'There is insufficient result space to convert a smallmoney value to varchar (nvarchar).'.",
+     "too_long": "error",
+     "msg": 292,
      "evidence": [
       {
        "id": "c2219",
@@ -22449,6 +22533,7 @@
    "bit": {
     "truncation": {
      "rule": "bit gives '1' or '0'.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2221",
@@ -22506,6 +22591,7 @@
     },
     "truncation": {
      "rule": "CAST, TRY_CAST and CONVERT cut the text to n characters with no error. Assignment to a variable also cuts. INSERT into a column gives Msg 2628 'String or binary data would be truncated in table ..., column ...', but trailing spaces are cut with no error ('abc   ' fits varchar(3)). CAST AS varchar, nvarchar or char without a length uses n = 30.",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2184",
@@ -22554,6 +22640,7 @@
    "date": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2222",
@@ -22594,6 +22681,7 @@
    "time": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2230",
@@ -22634,6 +22722,7 @@
    "datetime2": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2228",
@@ -22686,6 +22775,7 @@
    "datetimeoffset": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2232",
@@ -22718,6 +22808,7 @@
    "smalldatetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2226",
@@ -22750,6 +22841,7 @@
    "datetime": {
     "truncation": {
      "rule": "The style 0 text is cut to n characters with no error (datetime to varchar(5) gives 'Jan  '; datetime2(7) to varchar(20) gives '2020-01-01 10:00:00.'; date to varchar(9) gives '2020-01-0').",
+     "too_long": "cut",
      "evidence": [
       {
        "id": "c2224",
@@ -22794,6 +22886,8 @@
    "uniqueidentifier": {
     "truncation": {
      "rule": "n below 36 gives Msg 8115 'Arithmetic overflow error converting expression to data type nvarchar.'. n = 36 fits. TRY_CAST gives NULL.",
+     "too_long": "error",
+     "msg": 8115,
      "evidence": [
       {
        "id": "c2234",

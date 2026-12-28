@@ -1,12 +1,18 @@
-"""Measure which function names SQL Server has, for the T-SQL translator (G10). A user can write a
-function name that SQL Server does not
-have (NVL, LENGTH, SUBSTR ..). SQL Server raises Msg 195 ("'NVL' is not a recognized built-in function name"), but
-the SQLGlot parser reads the name as a function that the targets have, so the translation gave a value: a silent
-difference. The TsqlX parser marks the name that the user wrote (``tsql_dialects.WRITTEN``), and the refuse scan
-(P5) refuses each written name that SQL Server does not have (``tsql_dialects.sqlserver_refusal``). The names that
-SQL Server has are the constants of ``tsql_dialects`` (``SQLSERVER_FUNCTIONS``, ``SQLSERVER_ODBC_FUNCTIONS``,
-``SQLSERVER_NILADIC``, ``SQLSERVER_WORDS``, ``SQLSERVER_ERRORS``)
-measurement, and fails when the parser knows a name that the measurement does not hold.
+"""Measure which function names SQL Server has, and how many arguments each one takes, for the T-SQL translator.
+
+usage: python tools/tsql_sqlserver_names.py --measure --db NAME [--env-dir DIR] [--out FILE]
+       python tools/tsql_sqlserver_names.py --constants [--json FILE]
+       python tools/tsql_sqlserver_names.py --measure-arity --db NAME [--env-dir DIR] [--out FILE]
+       python tools/tsql_sqlserver_names.py --arity-constants [--json FILE]
+
+A user can write a function name that SQL Server does not have (NVL, LENGTH, SUBSTR ..). SQL Server raises Msg 195
+("'NVL' is not a recognized built-in function name"), but the SQLGlot parser reads the name as a function that the
+targets have, so the translation gave a value: a silent difference. The TsqlX parser marks the name that the user
+wrote (``tsql_dialects.WRITTEN``), and the refuse scan (P5) refuses each written name that SQL Server does not have
+(``tsql_dialects.sqlserver_refusal``). The names that SQL Server has are the constants of ``tsql_dialects``
+(``SQLSERVER_FUNCTIONS``, ``SQLSERVER_ODBC_FUNCTIONS``, ``SQLSERVER_NILADIC``, ``SQLSERVER_WORDS``,
+``SQLSERVER_ERRORS``). ``constants`` gives them from the measurement (``tools/tsql_sqlserver_names.json``). A static
+check compares them with that file and fails when the parser knows a name that the measurement does not hold.
 
 The candidates (``candidates``): every name that the TsqlX parser reads as a function (``FUNCTIONS``,
 ``FUNCTION_PARSERS``, ``NO_PAREN_FUNCTION_PARSERS``, the keywords of its function tokens), the names of the final
@@ -21,9 +27,8 @@ these name spaces, each statement in a rolled-back transaction of ``check_tsql_e
 * "niladic": ``SELECT NAME AS v`` for the keywords of the niladic function tokens of the parser.
 * "word": the statements of ``WORDS`` for the keywords of ``NO_PAREN_FUNCTION_PARSERS``.
 
-The argument counts: each name
-of ``SQLSERVER_FUNCTIONS`` but the forms of ``ARITY_SPECIAL`` runs with 0 to ``ARITY_MAX`` arguments (``arity_sql``).
-SQL Server checks the count before the types (APPLOCK_MODE(1, 1) raises Msg 8116, APPLOCK_MODE(1) Msg 189), so each
+The argument counts (``tools/tsql_sqlserver_arity.json``): each name of ``SQLSERVER_FUNCTIONS`` but the forms of
+``ARITY_SPECIAL`` runs with 0 to ``ARITY_MAX`` arguments (``arity_sql``). SQL Server checks the count before the types (APPLOCK_MODE(1, 1) raises Msg 8116, APPLOCK_MODE(1) Msg 189), so each
 count without a count error is a count that it takes. ``arity_constants`` gives ``tsql_dialects.SQLSERVER_ARITY``, and
 the refuse scan P5 refuses a written call with another count (SUBSTRING(x, 2), ROUND(1.5), CONCAT('a'), COALESCE(1)).
 """
@@ -124,15 +129,15 @@ def candidates():
     _on_path()
     import owner_scan
     from tsql_translator import tsql_dialects
-    from tsql_translator import tsql_expr
     from tsql_translator import tsql_owner_sites
+    from tsql_translator import tsql_strings
     names = set(parser_names())
     for table in (tsql_owner_sites.FINAL_FUNCTIONS, getattr(tsql_owner_sites, "RULE_FUNCTIONS", {})):
         for values in table.values():
             names.update(values)
     names.update(tsql_dialects.KEPT_FUNCTIONS)
-    names.update(tsql_expr.NO_TARGET_FUNCTIONS)
-    names.update(tsql_expr.TEXT_ANONYMOUS)
+    names.update(tsql_strings.NO_TARGET_FUNCTIONS)
+    names.update(tsql_strings.TEXT_ANONYMOUS)
     names.update(owner_scan._code_classes(owner_scan.TOOL_DIR)[1])
     names.update(DOC_NAMES.split())
     return sorted(n for n in {n.upper() for n in names} if IDENT.match(n))
@@ -215,7 +220,7 @@ ARITY_TEXT = re.compile(r"requires (at least )?(\d+)( to (\d+))? argument|takes 
 
 
 def arity_sql(name, count):
-    """The probe statement of ``name`` with ``count`` arguments (each 1; the first one of ``ARITY_FIRST``; a window
+    """The measured statement of ``name`` with ``count`` arguments (each 1; the first one of ``ARITY_FIRST``; a window
     function over one row, an ordered-set function WITHIN GROUP)."""
     args = ["1"] * count
     if count and name in ARITY_FIRST:
@@ -318,32 +323,32 @@ def main(argv=None):
     parser.add_argument("--arity-constants", action="store_true")
     parser.add_argument("--db")
     parser.add_argument("--env-dir")
-    parser.add_argument("--out", default=str(JSON_PATH))
-    parser.add_argument("--json", default=str(JSON_PATH))
+    parser.add_argument("--out")
+    parser.add_argument("--json")
     args = parser.parse_args(argv)
     if args.measure:
         if not args.db:
             parser.error("--measure needs --db")
-        doc = measure(args.db, args.env_dir)
-        Path(args.out).write_text(json.dumps(doc, indent=0, sort_keys=True) + "\n", encoding="utf-8")
+        doc, out = measure(args.db, args.env_dir), Path(args.out or JSON_PATH)
+        out.write_text(json.dumps(doc, indent=0, sort_keys=True) + "\n", encoding="utf-8")
         counts = {space: sum(1 for row in doc[space].values() if row[0] == "builtin") for space in doc if space != "meta"}
-        print("wrote %s: %d candidates, built-in %s, %s s" % (args.out, doc["meta"]["candidates"], counts,
+        print("wrote %s: %d candidates, built-in %s, %s s" % (out, doc["meta"]["candidates"], counts,
                                                               doc["meta"]["seconds"]))
         return 0
     if args.measure_arity:
         if not args.db:
             parser.error("--measure-arity needs --db")
-        doc = measure_arity(args.db, args.env_dir)
-        ARITY_PATH.write_text(json.dumps(doc, indent=0, sort_keys=True) + "\n", encoding="utf-8")
-        print("wrote %s: %d functions, %s s" % (ARITY_PATH, len(doc["functions"]), doc["meta"]["seconds"]))
+        doc, out = measure_arity(args.db, args.env_dir), Path(args.out or ARITY_PATH)
+        out.write_text(json.dumps(doc, indent=0, sort_keys=True) + "\n", encoding="utf-8")
+        print("wrote %s: %d functions, %s s" % (out, len(doc["functions"]), doc["meta"]["seconds"]))
         return 0
     if args.arity_constants:
-        doc = json.loads(ARITY_PATH.read_text(encoding="utf-8"))
+        doc = json.loads(Path(args.json or ARITY_PATH).read_text(encoding="utf-8"))
         for name, value in sorted(arity_constants(doc).items()):
             print(name, value)
         return 0
     if args.constants:
-        doc = json.loads(Path(args.json).read_text(encoding="utf-8"))
+        doc = json.loads(Path(args.json or JSON_PATH).read_text(encoding="utf-8"))
         for value in constants(doc):
             print(sorted(value.items()) if isinstance(value, dict) else sorted(value))
         return 0

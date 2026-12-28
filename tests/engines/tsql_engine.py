@@ -1,22 +1,22 @@
 """Engine helper of the T-SQL engine checks: connections, runs and result compare on the three engines.
 
 The API: the connections, ``run``, ``session``, ``normalise``, ``compare``, ``tsql_order_info``, ``create_db`` /
-``drop_db`` (mkdb, dropdb), ``load_fixture``, ``fixture_digest`` / ``verify_fixture`` / ``build_fixture``.
+``drop_db``, ``load_fixture``, ``fixture_digest`` / ``verify_fixture`` / ``build_fixture``.
 
 * The connection settings come from ``dbs.env`` (``PG_*``, ``ORA_*``) and ``dbs-mssql.env`` (``MSSQL_*``) in the
   folder of ``TSQL_ENV_DIR`` (``run_engines.sh`` writes them), or of ``set_env_dir()``. The passwords are read in
   code and never printed.
-* The fixture is ``tests/tsql_fixture/fixture.py`` (a copy of the harness fixture) and its digest
+* The fixture is ``tests/tsql_fixture/fixture.py`` and its digest
   ``tests/tsql_fixture/fixture_digest.json`` (``build_fixture`` does not write it; ``check_tsql_engines.py
   --private-fixture --write-fixture-digest`` writes it after a change of the fixture).
 * ``load_extras()`` runs ``tests/tsql_fixture/extras/<category>.<engine>.sql`` (one statement per block; a
   block ends with a line that holds only ``/``). The step ``-- @loopback_link NAME`` makes the Oracle loopback
   database link NAME in the user with a new random password (never printed).
-* ``ALTER SESSION`` is not Oracle DDL here, and
-  ``ORACLE_TSQL_SESSION`` holds that statement. No SQLGlot transpile (the checks translate with ``tsql``).
+* ``ALTER SESSION`` is not Oracle DDL here; ``ORACLE_TSQL_SESSION`` is the ``ALTER SESSION`` statement of each run.
+  No SQLGlot transpile (the checks translate with ``tsql``).
 * ``explicit_aliases()``: the explicit aliases of the top-level SELECT list of a T-SQL text (rule N02 check).
 
-Engine sessions as in the harness README: SQL Server SSMS options, us_english, DATEFORMAT mdy, DATEFIRST 7; Oracle
+Engine sessions: SQL Server SSMS options, us_english, DATEFORMAT mdy, DATEFIRST 7; Oracle
 ``TIME_ZONE = '+00:00'`` and the database NLS defaults; PostgreSQL ``TimeZone`` of the server (UTC), DateStyle ISO,
 MDY, extra_float_digits 3 (the shortest-precise float text, as the default 1 of PostgreSQL 12 and later), and a
 real (float4) read as its binary32 value (``float4_loader``). Each run is one transaction that is rolled back. A
@@ -782,7 +782,7 @@ class _Session:
                                            "probe_fixture is read only" % word)
                     self.notes.append("Oracle DDL (%s) committed the transaction (not rolled back)" % word)
                 if session_change and stmt.strip() != ORACLE_TSQL_SESSION:
-                    self.reconnect_after = True  # the T-SQL settings of spec 1.8 are the same for every run here
+                    self.reconnect_after = True  # ORACLE_TSQL_SESSION is the same for every run
                 stmt = _split_oracle(stmt)
             elif self.engine == "postgres":
                 if re.match(r"(?is)^\s*(SET\s+SESSION\b|RESET\b|DISCARD\b|LISTEN\b|PREPARE\b)", stmt):
@@ -913,7 +913,7 @@ def _base_kinds(k):
 
 
 def hint(a, b):
-    """The diff hint of two normalised values (harness README "Diff hints")."""
+    """The diff hint of two normalised values."""
     if a is None and b == "" or a == "" and b is None:
         return "empty_vs_null"
     if a is None or b is None:
@@ -1088,7 +1088,7 @@ def compare(ref, got, ordered, strict=False):
     return {"equal": False, "diff": "; ".join(parts), "notes": notes, "keyed": (rrows, grows)}
 
 
-# -- databases (mkdb / dropdb), fixture, extras --------------------------------------------------------------------
+# -- databases, fixture, extras ------------------------------------------------------------------------------------
 
 def _admin_conn(engine):
     cfg = config()
@@ -1121,7 +1121,7 @@ def _forget(engine, name):
 
 
 def create_db(engine, name, drop_first=False):
-    """Create an empty database (mssql/postgres) or user (oracle) NAME, ready for the fixture (harness mkdb)."""
+    """Create an empty database (mssql/postgres) or user (oracle) NAME, ready for the fixture."""
     name = valid_name(name)
     if drop_first and name.lower() in SHARED_DBS:
         raise ValueError("refusing to rebuild the shared fixture %s" % name)
@@ -1180,7 +1180,7 @@ def _kill_sessions(cur, user):
 
 
 def drop_db(engine, name):
-    """Drop the database (mssql/postgres) or user (oracle) NAME (harness dropdb). Never the shared fixture."""
+    """Drop the database (mssql/postgres) or user (oracle) NAME. Never the shared fixture."""
     name = valid_name(name)
     if name.lower() in SHARED_DBS:
         raise ValueError("refusing to drop the shared fixture %s" % name)
@@ -1251,8 +1251,8 @@ def extras_blocks(category, engine):
 
 # -- identity and sequence counters -------------------------------------------------------------------------------
 # Identity and sequence values are not rolled back on any engine: a case that inserts into an identity table or reads
-# NEXT VALUE FOR moves the counter for every later case of the run, on SQL Server too. The probe ran those cases on
-# fresh objects (expect.mssql holds those values), so the check puts the counters back before such a case.
+# NEXT VALUE FOR moves the counter for every later case of the run, on SQL Server too. The recorded values come from
+# fresh objects (expect.mssql holds them), so the check puts the counters back before such a case.
 
 SEQUENCE_START = re.compile(r"(?is)\bCREATE\s+SEQUENCE\s+(\w+)\b[^;/]*?\bSTART\s+WITH\s+(-?\d+)")
 
@@ -1408,7 +1408,7 @@ def load_extras(engine, name, category):
 
 def make_loopback_link(user, link):
     """Oracle database link LINK in USER that connects back to USER in the same database, with a new random
-    password of USER (as the select probe set-up; never printed)."""
+    password of USER (never printed)."""
     user, link = valid_name(user).upper(), valid_name(link).upper()
     password = _random_password()
     admin = _admin_conn("oracle")
@@ -1479,7 +1479,7 @@ def verify_fixture(engines=ENGINES, name=DEFAULT_DB, log=None, exact=False):
 
 
 def build_fixture(engines=ENGINES, name=DEFAULT_DB):
-    """Build the shared fixture NAME on fresh engines (throwaway containers only: run_tsql_engines.sh --containers)."""
+    """Build the shared fixture NAME on fresh engines (throwaway containers only: run_engines.sh)."""
     for eng in engines:
         _forget(eng, name)
         c = _admin_conn(eng)
